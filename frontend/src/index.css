@@ -1,0 +1,139 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    background-color: #f8fafc;
+    color: #0f172a;
+  }
+}
+
+/* ==========================================
+   SLIDE TRANSITION KEYFRAMES (LIVE PREVIEW)
+   ========================================== */
+@keyframes slideTransFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes slideTransPush {
+  from {
+    opacity: 0.4;
+    transform: translateX(6%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes slideTransWipe {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes slideTransZoom {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes slideTransSplit {
+  from {
+    clip-path: inset(50% 0 50% 0);
+    opacity: 0.5;
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+    opacity: 1;
+  }
+}
+
+.slide-trans-fade {
+  animation: slideTransFade 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.slide-trans-push {
+  animation: slideTransPush 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.slide-trans-wipe {
+  animation: slideTransWipe 0.52s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.slide-trans-zoom {
+  animation: slideTransZoom 0.46s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.slide-trans-split {
+  animation: slideTransSplit 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* ==========================================
+   CONTENT ENTRANCE ANIMATION KEYFRAMES
+   ========================================== */
+@keyframes elemFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes elemFlyIn {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes elemWipeIn {
+  from {
+    opacity: 0;
+    clip-path: inset(100% 0 0 0);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes elemZoomIn {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.anim-fade_in {
+  animation: elemFadeIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.anim-fly_in {
+  animation: elemFlyIn 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.anim-wipe_in {
+  animation: elemWipeIn 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.anim-zoom_in {
+  animation: elemZoomIn 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}

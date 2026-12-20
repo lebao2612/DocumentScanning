@@ -1,0 +1,15 @@
+{
+  "venvPath": "backend",
+  "venv": ".venv",
+  "extraPaths": [
+    "backend"
+  ],
+  "include": [
+    "backend"
+  ],
+  "exclude": [
+    "backend/.venv",
+    "frontend/node_modules"
+  ],
+  "typeCheckingMode": "basic"
+}
