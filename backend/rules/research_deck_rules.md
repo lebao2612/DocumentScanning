@@ -60,8 +60,16 @@ Một bài thuyết trình nghiên cứu chuẩn **BẮT BUỘC phối hợp đa
 ## 4. CHUẨN THẨM MỸ & MẬT ĐỘ CHỮ
 
 1. **Mỗi slide chỉ truyền tải 1 thông điệp rõ ràng** (`summary`: 1 câu luận điểm đúc kết ≤ 18 từ).
-2. **Tiêu đề thẻ/cột**: ≤ 7–8 từ; mỗi gạch đầu dòng ≤ 18–22 từ; nội dung bảng ngắn gọn theo cụm từ khóa (không viết cả đoạn văn vào ô bảng).
-3. **Chủ động tách slide**: nếu một phần trong sách quá dài hoặc có nhiều luận điểm độc lập, tách thành nhiều slide chuyên sâu riêng biệt thay vì nhồi nhét.
-4. **Đánh số liền mạch**: `I, II, III...` trong từng Chương/Phần, không nhảy số, không lặp tiền tố giữa `numbering` và `header`.
+2. **Tiêu đề thẻ/cột**: ≤ 7–8 từ; mỗi ý chi tiết bắt buộc tách thành **1 phần tử riêng trong mảng `details`** (không gộp nhiều ý bằng dấu `•` vào cùng 1 dòng), mỗi dòng ≤ 18–22 từ; nội dung bảng ngắn gọn theo cụm từ khóa (không viết cả đoạn văn vào ô bảng).
+3. **Luật 1 Slide = 1 Chủ đề / Tiểu mục độc lập (KHÔNG gộp phần khác chủ đề vào chung 1 slide)**:
+   - Khi một mục lớn trong sách có nhiều **tiểu mục con độc lập, khác chủ đề** (ví dụ: *1. Các thời kỳ phát triển*, *2. Bước ngoặt cách mạng*, *3. Giai đoạn Lênin*), **BẮT BUỘC tách mỗi tiểu mục thành 1 `section` (slide) riêng biệt** với đánh số đơn gọn sạch (`1`, `2`, `3`... — KHÔNG dùng kiểu ghép `I.1`, `II.1`).
+   - **Chỉ được dùng layout nhiều cột/nhiều thẻ (`comparison`, `two_columns`, `cards`, `timeline`) trên cùng 1 slide** khi các `items` đó có quan hệ **so sánh / đối chiếu / tương đồng** (VD: Trước 1945 vs Sau 1945; Duy vật vs Duy tâm), hoặc là **các mặt/thành phần/giai đoạn của CÙNG MỘT chủ đề duy nhất**.
+   - Tuyệt đối không gộp 2–3 tiểu mục khác chủ đề thành các thẻ cạnh nhau trên 1 slide.
+   - Với `comparison`: luôn thiết kế **đúng 2 `items` cân đối** (mỗi bên 2–4 gạch đầu dòng súc tích + 1 `highlight` ngắn) để hiển thị **song song 2 bên trên cùng 1 slide**, tuyệt đối không để 1 bên bị tách sang slide sau.
+   - Với `cards` / `two_columns`: ưu tiên **2–3 thẻ/cột cân đối** cùng 1 chủ đề trên mỗi slide (tránh tách `3 + 1` gây trống lệch; nếu chỉ có 1 luận điểm lớn hãy dùng `highlight` hoặc `bullets` thoáng chữ).
+4. **Trung thực tuyệt đối cấp Chương / Mục & Đánh số liền mạch**:
+   - **TUYỆT ĐỐI KHÔNG tự bịa thêm `Chương 2` nếu tài liệu gốc chỉ có 1 Chương!**
+   - Nếu toàn bộ tài liệu là 1 Chương duy nhất (VD: *Chương 1*) gồm các mục lớn `I.`, `II.`, `III.`, đặt tên Chương ở `title` và dùng `chapter_number: "Mục I"`, `"Mục II"`, `"Mục III"` (hoặc `"Phần I"`, `"Phần II"`). Chỉ dùng `"Chương 1"`, `"Chương 2"` khi tài liệu gốc thực sự có nhiều Chương.
+   - Đánh số đơn liền mạch `1, 2, 3...` (trong Mục I/II) hoặc `I, II, III...` (trong Chương 1/2), TUYỆT ĐỐI không dùng số ghép `I.1`, `II.1`, không nhảy số, không lặp tiền tố giữa `numbering` và `header`.
 5. **Mọi slide đều có `speaker_notes`** (2–4 câu lời thoại thuyết trình giải thích sâu hơn từ nội dung sách gốc).
 6. **Bảo toàn tuyệt đối công thức, số liệu, trích dẫn và thuật ngữ chuyên ngành**; trả về DUY NHẤT raw JSON hợp lệ.

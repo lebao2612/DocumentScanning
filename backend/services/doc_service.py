@@ -69,9 +69,20 @@ def _is_light_hex(hex_color: Optional[str]) -> bool:
         return False
 
 
+def _clean_section_numbering(raw_num: Optional[str], fallback_idx: Optional[int] = None) -> str:
+    """Strips redundant Roman compound prefixes like 'I.1', 'II.3' -> '1', '3'."""
+    cleaned = (raw_num or "").strip().rstrip(".").strip()
+    if not cleaned:
+        return f"{fallback_idx + 1}" if fallback_idx is not None else ""
+    m = re.match(r"^[IVXLCDM]+\.\s*(\d+)$", cleaned, re.IGNORECASE)
+    if m:
+        return m.group(1)
+    return cleaned
+
+
 def _format_section_title(sec: SectionItem) -> str:
     header = (sec.header or "").strip()
-    num = (sec.numbering or "").strip().rstrip(".")
+    num = _clean_section_numbering(sec.numbering)
     if num and not header.lower().startswith(num.lower() + "."):
         return f"{num}. {header}"
     return header or "Nội dung chính"
@@ -306,7 +317,7 @@ def generate_word(data: LessonPlan) -> bytes:
                     p_s.paragraph_format.left_indent = Inches(0.28)
                     p_s.paragraph_format.space_before = Pt(1.5)
                     p_s.paragraph_format.space_after = Pt(1.5)
-                    r_s = p_s.add_run(f"▸  {_format_section_title(sec)}")
+                    r_s = p_s.add_run(f"•  {_format_section_title(sec)}")
                     r_s.font.name = "Arial"
                     r_s.font.size = Pt(9.5)
                     r_s.font.color.rgb = text_muted
@@ -894,7 +905,7 @@ def _populate_item_text(
         pd.space_after = PptxPt(para_gap_pt * 0.35)
         pd.line_spacing = line_spacing
         r_b = pd.add_run()
-        r_b.text = "▸  "
+        r_b.text = "•  "
         r_b.font.name = "Segoe UI"
         r_b.font.size = PptxPt(detail_pt)
         r_b.font.bold = True
@@ -1134,12 +1145,22 @@ def _render_cards_layout(
     gap_y = 0.24
     total_w = 13.333 - 2 * margin_x
 
+    is_hero_single = n == 1
+    is_two_cards = n == 2
+
     if n <= 3:
         cols = max(1, n)
         rows = 1
         title_pt, detail_pt, line_sp, para_gap = _compute_adaptive_sizes(
-            items, base_title=20.0, base_detail=17.0, dense_threshold=220, very_dense_threshold=340
+            items,
+            base_title=25.0 if is_hero_single else (21.5 if is_two_cards else 20.0),
+            base_detail=21.5 if is_hero_single else (18.5 if is_two_cards else 17.0),
+            dense_threshold=320 if is_hero_single else 240,
+            very_dense_threshold=480 if is_hero_single else 360,
         )
+        if is_hero_single:
+            line_sp = max(line_sp, 1.35)
+            para_gap = max(para_gap, 11.0)
     else:
         cols = 2
         rows = 2
@@ -1157,20 +1178,27 @@ def _render_cards_layout(
         row_items = [items[i] for i in row_indices]
 
         # Header height: exact width-aware line wrap calculation uniform across entire row
-        avail_title_w = card_w - 0.44 - 0.68 - 0.14
+        avail_title_w = card_w - 0.44 - (0.80 if is_hero_single else 0.68) - 0.14
         hdr_h = _estimate_header_height(
             [it.title for it in row_items],
             avail_width_in=avail_title_w,
             font_pt=title_pt,
-            min_h=0.52 if rows == 1 else 0.44,
+            min_h=0.62 if is_hero_single else (0.52 if rows == 1 else 0.44),
         )
 
         # Footer highlight height: uniform across entire row if any card in row has highlight
         row_hl_texts = [it.highlight.strip() for it in row_items if it.highlight and it.highlight.strip()]
         if row_hl_texts and rows == 1:
             max_hl_len = max(len(t) for t in row_hl_texts)
-            row_hl_h = 1.16 if max_hl_len > 62 else 0.88
-            hl_font_pt = 13.5 if max_hl_len > 62 else 14.2
+            if is_hero_single:
+                row_hl_h = 1.05 if max_hl_len > 80 else 0.92
+                hl_font_pt = 16.5 if max_hl_len > 80 else 18.0
+            elif is_two_cards:
+                row_hl_h = 1.12 if max_hl_len > 68 else 0.90
+                hl_font_pt = 14.5 if max_hl_len > 68 else 15.5
+            else:
+                row_hl_h = 1.16 if max_hl_len > 62 else 0.88
+                hl_font_pt = 13.5 if max_hl_len > 62 else 14.2
         elif row_hl_texts and rows == 2:
             row_hl_h = 0.52
             hl_font_pt = 12.0
@@ -1199,25 +1227,26 @@ def _render_cards_layout(
             strip.line.fill.background()
 
             # ZONE 1: Fixed-height Header (Uniform Badge + Title vertically centered in header zone)
-            hdr_top = top + 0.22
-            badge_w = 0.68
-            badge_h = 0.40 if rows == 1 else 0.36
+            hdr_top = top + (0.30 if is_hero_single else 0.22)
+            badge_w = 0.78 if is_hero_single else 0.68
+            badge_h = 0.48 if is_hero_single else (0.40 if rows == 1 else 0.36)
+            pad_x = 0.34 if is_hero_single else 0.22
             badge = _add_pill(
                 slide,
-                left=left + 0.22,
+                left=left + pad_x,
                 top=hdr_top + (hdr_h - badge_h) / 2,
                 width=badge_w,
                 height=badge_h,
                 text=_normalize_badge_label(item, idx),
                 fill_hex=accent_c,
                 text_hex="#FFFFFF",
-                font_size=13 if rows == 1 else 12,
+                font_size=15 if is_hero_single else (13 if rows == 1 else 12),
             )
 
             title_box = slide.shapes.add_textbox(
-                PptxInches(left + 0.22 + badge_w + 0.14),
+                PptxInches(left + pad_x + badge_w + 0.16),
                 PptxInches(hdr_top),
-                PptxInches(card_w - 0.44 - badge_w - 0.14),
+                PptxInches(card_w - 2 * pad_x - badge_w - 0.16),
                 PptxInches(hdr_h),
             )
             tft = title_box.text_frame
@@ -1242,14 +1271,16 @@ def _render_cards_layout(
             body_h = max(0.8, (top + card_h) - body_top - reserved_bottom)
 
             tbox = slide.shapes.add_textbox(
-                PptxInches(left + 0.24),
+                PptxInches(left + (0.36 if is_hero_single else 0.24)),
                 PptxInches(body_top),
-                PptxInches(card_w - 0.48),
+                PptxInches(card_w - (0.72 if is_hero_single else 0.48)),
                 PptxInches(body_h),
             )
             tf = tbox.text_frame
             _set_tf_margins(tf, left=0.02, right=0.02, top=0.02, bottom=0.02)
-            tf.vertical_anchor = MSO_ANCHOR.TOP
+            tf.vertical_anchor = (
+                MSO_ANCHOR.MIDDLE if (is_hero_single and len(item.details or []) <= 4) else MSO_ANCHOR.TOP
+            )
 
             first_d = True
             for det in (item.details or [])[:5]:
@@ -1263,7 +1294,7 @@ def _render_cards_layout(
                 first_d = False
 
                 rb = pd.add_run()
-                rb.text = "▸  "
+                rb.text = "•  "
                 rb.font.name = "Segoe UI"
                 rb.font.size = PptxPt(detail_pt)
                 rb.font.bold = True
@@ -1302,92 +1333,303 @@ def _render_numbered_steps_layout(
     items: List[SubItem],
     content_top: float,
 ) -> List[List[int]]:
-    """Renders ordered sequential steps with uniform badge sizes, equal heights, and shared typography."""
+    """
+    Modern Connected Step Layout (1:1 synced with Web Preview):
+    - 2-3 steps: Horizontal Connected Stepper Rail (01 -> 02 -> 03) over equal-height symmetric cards
+    - 1 step: Full-width Hero Step Card with top accent bar
+    - 4-6 steps: Equal-height 2x2 or 3x2 process card grid with clean top accent bars
+    """
     groups: List[List[int]] = []
     n = len(items)
+    if n == 0:
+        return groups
+
     avail_h = 6.82 - content_top
     margin_x = 0.65
     total_w = 13.333 - 2 * margin_x
+    accent_cycle = [theme.primary, theme.secondary, theme.accent]
 
-    if n <= 4:
-        gap_y = 0.20
-        step_h = (avail_h - gap_y * (n - 1)) / max(1, n)
-        title_pt, detail_pt, line_sp, para_gap = _compute_adaptive_sizes(
-            items, base_title=20.0, base_detail=16.5
-        )
-        for idx, item in enumerate(items):
-            top = content_top + idx * (step_h + gap_y)
-            card = _add_rounded_card(
-                slide, margin_x, top, total_w, step_h, theme.card_bg, theme.card_border, border_pt=1.0, radius=0.08
-            )
-            num_badge = _add_pill(
-                slide,
-                left=margin_x + 0.24,
-                top=top + (step_h - 0.64) / 2,
-                width=0.76,
-                height=0.64,
-                text=_normalize_badge_label(item, idx),
-                fill_hex=theme.primary if idx % 2 == 0 else theme.secondary,
-                text_hex="#FFFFFF",
-                font_size=17,
-            )
-            tbox = slide.shapes.add_textbox(
-                PptxInches(margin_x + 1.20),
-                PptxInches(top + 0.10),
-                PptxInches(total_w - 1.44),
-                PptxInches(step_h - 0.20),
-            )
-            tf = tbox.text_frame
-            _set_tf_margins(tf, left=0.02, right=0.02, top=0.02, bottom=0.02)
-            tf.vertical_anchor = MSO_ANCHOR.MIDDLE
-            item_clean = SubItem(label=None, title=item.title, details=item.details, highlight=item.highlight)
-            _populate_item_text(
-                tf, item_clean, theme, title_pt=title_pt, detail_pt=detail_pt, line_spacing=line_sp, para_gap_pt=para_gap * 0.6, max_details=3
-            )
-            groups.append([card.shape_id, num_badge.shape_id, tbox.shape_id])
-    else:
-        cols = 2
-        rows = (n + 1) // 2
+    if n in (2, 3):
+        # Connected Horizontal Stepper Rail: 01 ──▶ 02 ──▶ 03
         gap_x = 0.28
-        gap_y = 0.20
-        card_w = (total_w - gap_x) / 2
-        card_h = (avail_h - gap_y * (rows - 1)) / rows
-        title_pt, detail_pt, line_sp, para_gap = _compute_adaptive_sizes(
-            items, base_title=18.0, base_detail=15.0
+        card_w = (total_w - gap_x * (n - 1)) / n
+        node_size = 0.58
+        node_top = content_top + 0.04
+        track_y = node_top + node_size / 2 - 0.02
+
+        spine_left = margin_x + card_w / 2
+        spine_w = total_w - card_w
+        spine = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE,
+            PptxInches(spine_left),
+            PptxInches(track_y),
+            PptxInches(spine_w),
+            PptxInches(0.04),
         )
-        for idx, item in enumerate(items):
-            r = idx // cols
-            c = idx % cols
-            left = margin_x + c * (card_w + gap_x)
-            top = content_top + r * (card_h + gap_y)
-            card = _add_rounded_card(
-                slide, left, top, card_w, card_h, theme.card_bg, theme.card_border, border_pt=1.0, radius=0.08
-            )
-            num_badge = _add_pill(
+        spine.fill.solid()
+        spine.fill.fore_color.rgb = _pptx_rgb(theme.card_border)
+        spine.line.fill.background()
+        rail_ids = [spine.shape_id]
+
+        # Directional arrows centered between consecutive steps
+        for k in range(n - 1):
+            arr_cx = margin_x + (k + 1) * card_w + (k + 0.5) * gap_x
+            arr_box = _add_rounded_card(
                 slide,
-                left=left + 0.20,
-                top=top + (card_h - 0.58) / 2,
-                width=0.68,
-                height=0.58,
-                text=_normalize_badge_label(item, idx),
-                fill_hex=theme.primary if idx % 2 == 0 else theme.secondary,
-                text_hex="#FFFFFF",
-                font_size=16,
+                arr_cx - 0.17,
+                node_top + (node_size - 0.34) / 2,
+                0.34,
+                0.34,
+                theme.card_bg,
+                theme.card_border,
+                border_pt=1.0,
+                radius=0.5,
             )
-            tbox = slide.shapes.add_textbox(
-                PptxInches(left + 1.06),
-                PptxInches(top + 0.08),
-                PptxInches(card_w - 1.26),
-                PptxInches(card_h - 0.16),
+            tfa = arr_box.text_frame
+            _set_tf_margins(tfa, left=0, right=0, top=0, bottom=0)
+            tfa.vertical_anchor = MSO_ANCHOR.MIDDLE
+            pa = tfa.paragraphs[0]
+            pa.alignment = PP_ALIGN.CENTER
+            pa.text = "→"
+            pa.font.name = "Segoe UI"
+            pa.font.size = PptxPt(13)
+            pa.font.bold = True
+            pa.font.color.rgb = _pptx_rgb(theme.secondary)
+            rail_ids.append(arr_box.shape_id)
+        groups.append(rail_ids)
+
+        card_top = node_top + node_size + 0.22
+        card_h = 6.82 - card_top
+
+        title_pt, detail_pt, line_sp, para_gap = _compute_adaptive_sizes(
+            items,
+            base_title=21.0 if n == 2 else 19.0,
+            base_detail=18.0 if n == 2 else 16.0,
+            dense_threshold=240,
+            very_dense_threshold=360,
+        )
+        shared_hdr_h = _estimate_header_height(
+            [it.title for it in items],
+            avail_width_in=card_w - 0.44,
+            font_pt=title_pt,
+            min_h=0.50,
+        )
+        hl_texts = [it.highlight.strip() for it in items if it.highlight and it.highlight.strip()]
+        row_hl_h = (1.02 if max(len(t) for t in hl_texts) > 64 else 0.84) if hl_texts else 0.0
+        hl_font_pt = 15.0 if n == 2 else 13.8
+
+        for idx, item in enumerate(items):
+            left = margin_x + idx * (card_w + gap_x)
+            acc = accent_cycle[idx % len(accent_cycle)]
+
+            node = slide.shapes.add_shape(
+                MSO_SHAPE.OVAL,
+                PptxInches(left + (card_w - node_size) / 2),
+                PptxInches(node_top),
+                PptxInches(node_size),
+                PptxInches(node_size),
             )
-            tf = tbox.text_frame
-            _set_tf_margins(tf, left=0.02, right=0.02, top=0.02, bottom=0.02)
-            tf.vertical_anchor = MSO_ANCHOR.MIDDLE
-            item_clean = SubItem(label=None, title=item.title, details=item.details, highlight=item.highlight)
-            _populate_item_text(
-                tf, item_clean, theme, title_pt=title_pt, detail_pt=detail_pt, line_spacing=line_sp, para_gap_pt=para_gap * 0.5, max_details=2
+            node.fill.solid()
+            node.fill.fore_color.rgb = _pptx_rgb(acc)
+            node.line.color.rgb = PptxRGBColor(255, 255, 255)
+            node.line.width = PptxPt(2.5)
+            tfn = node.text_frame
+            _set_tf_margins(tfn, left=0, right=0, top=0, bottom=0)
+            tfn.vertical_anchor = MSO_ANCHOR.MIDDLE
+            pn = tfn.paragraphs[0]
+            pn.alignment = PP_ALIGN.CENTER
+            pn.text = _normalize_badge_label(item, idx)
+            pn.font.name = "Segoe UI"
+            pn.font.size = PptxPt(16)
+            pn.font.bold = True
+            pn.font.color.rgb = PptxRGBColor(255, 255, 255)
+
+            card = _add_rounded_card(
+                slide, left, card_top, card_w, card_h, theme.card_bg, theme.card_border, border_pt=1.2, radius=0.05
             )
-            groups.append([card.shape_id, num_badge.shape_id, tbox.shape_id])
+            strip = slide.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE,
+                PptxInches(left + 0.16),
+                PptxInches(card_top + 0.02),
+                PptxInches(card_w - 0.32),
+                PptxInches(0.08),
+            )
+            strip.fill.solid()
+            strip.fill.fore_color.rgb = _pptx_rgb(acc)
+            strip.line.fill.background()
+
+            hdr_top = card_top + 0.24
+            t_title = slide.shapes.add_textbox(
+                PptxInches(left + 0.24),
+                PptxInches(hdr_top),
+                PptxInches(card_w - 0.48),
+                PptxInches(shared_hdr_h),
+            )
+            tft = t_title.text_frame
+            _set_tf_margins(tft, left=0, right=0, top=0, bottom=0)
+            tft.vertical_anchor = MSO_ANCHOR.MIDDLE
+            pt_hdr = tft.paragraphs[0]
+            pt_hdr.text = (item.title or "").strip()
+            pt_hdr.font.name = "Segoe UI"
+            pt_hdr.font.size = PptxPt(title_pt)
+            pt_hdr.font.bold = True
+            pt_hdr.font.color.rgb = _pptx_rgb(theme.text_primary)
+            pt_hdr.line_spacing = 1.15
+
+            div_y = hdr_top + shared_hdr_h + 0.12
+            divider = _add_card_header_divider(slide, theme, left + 0.24, div_y, card_w - 0.48)
+
+            body_top = div_y + 0.16
+            reserved_bottom = (row_hl_h + 0.28) if row_hl_h > 0 else 0.22
+            t_body = slide.shapes.add_textbox(
+                PptxInches(left + 0.24),
+                PptxInches(body_top),
+                PptxInches(card_w - 0.48),
+                PptxInches(max(0.8, (card_top + card_h) - body_top - reserved_bottom)),
+            )
+            tfb = t_body.text_frame
+            _set_tf_margins(tfb, left=0.02, right=0.02, top=0.02, bottom=0.02)
+            tfb.vertical_anchor = MSO_ANCHOR.TOP
+
+            first_d = True
+            for det in (item.details or [])[:5]:
+                clean_det = re.sub(r"^[•\-\*\s]+", "", det.strip()).strip()
+                if not clean_det:
+                    continue
+                pd = tfb.paragraphs[0] if first_d else tfb.add_paragraph()
+                pd.space_before = PptxPt(0 if first_d else para_gap * 0.8)
+                pd.space_after = PptxPt(para_gap * 0.35)
+                pd.line_spacing = line_sp
+                first_d = False
+                rb = pd.add_run()
+                rb.text = "•  "
+                rb.font.name = "Segoe UI"
+                rb.font.size = PptxPt(detail_pt)
+                rb.font.bold = True
+                rb.font.color.rgb = _pptx_rgb(acc)
+                rd = pd.add_run()
+                rd.text = clean_det
+                rd.font.name = "Segoe UI"
+                rd.font.size = PptxPt(detail_pt)
+                rd.font.color.rgb = _pptx_rgb(theme.text_secondary if theme.is_dark else theme.text_primary)
+
+            grp_ids = [node.shape_id, card.shape_id, strip.shape_id, t_title.shape_id, divider.shape_id, t_body.shape_id]
+            if row_hl_h > 0 and item.highlight and item.highlight.strip():
+                hl_box = _add_highlight_callout(
+                    slide,
+                    theme,
+                    left=left + 0.22,
+                    top=card_top + card_h - row_hl_h - 0.18,
+                    width=card_w - 0.44,
+                    height=row_hl_h,
+                    text=item.highlight,
+                    font_pt=hl_font_pt,
+                )
+                grp_ids.append(hl_box.shape_id)
+            groups.append(grp_ids)
+        return groups
+
+    # 1 step (Hero Card) or 4-6 steps (Symmetric Process Grid with top accent bars)
+    is_hero = n == 1
+    cols = 1 if is_hero else (2 if n == 4 else 3)
+    rows = (n + cols - 1) // cols
+    gap_x = 0.24
+    gap_y = 0.20
+    card_w = (total_w - gap_x * (cols - 1)) / cols
+    card_h = (avail_h - gap_y * (rows - 1)) / rows
+    title_pt, detail_pt, line_sp, para_gap = _compute_adaptive_sizes(
+        items,
+        base_title=25.0 if is_hero else (17.5 if n == 4 else 15.5),
+        base_detail=21.0 if is_hero else (14.5 if n == 4 else 13.5),
+        dense_threshold=340 if is_hero else 180,
+        very_dense_threshold=520 if is_hero else 280,
+    )
+    for idx, item in enumerate(items):
+        r = idx // cols
+        c = idx % cols
+        left = margin_x + c * (card_w + gap_x)
+        top = content_top + r * (card_h + gap_y)
+        acc = accent_cycle[idx % len(accent_cycle)]
+
+        card = _add_rounded_card(
+            slide, left, top, card_w, card_h, theme.card_bg, theme.card_border, border_pt=1.1, radius=0.05
+        )
+        strip = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE,
+            PptxInches(left + 0.16),
+            PptxInches(top + 0.02),
+            PptxInches(card_w - 0.32),
+            PptxInches(0.08),
+        )
+        strip.fill.solid()
+        strip.fill.fore_color.rgb = _pptx_rgb(acc)
+        strip.line.fill.background()
+
+        badge_sz = 0.56 if is_hero else 0.42
+        pad_x = 0.34 if is_hero else 0.20
+        hdr_top = top + (0.28 if is_hero else 0.18)
+        badge = slide.shapes.add_shape(
+            MSO_SHAPE.OVAL,
+            PptxInches(left + pad_x),
+            PptxInches(hdr_top),
+            PptxInches(badge_sz),
+            PptxInches(badge_sz),
+        )
+        badge.fill.solid()
+        badge.fill.fore_color.rgb = _pptx_rgb(acc)
+        badge.line.fill.background()
+        tfb_b = badge.text_frame
+        _set_tf_margins(tfb_b, left=0, right=0, top=0, bottom=0)
+        tfb_b.vertical_anchor = MSO_ANCHOR.MIDDLE
+        pb = tfb_b.paragraphs[0]
+        pb.alignment = PP_ALIGN.CENTER
+        pb.text = _normalize_badge_label(item, idx)
+        pb.font.name = "Segoe UI"
+        pb.font.size = PptxPt(16 if is_hero else 12.5)
+        pb.font.bold = True
+        pb.font.color.rgb = PptxRGBColor(255, 255, 255)
+
+        t_title = slide.shapes.add_textbox(
+            PptxInches(left + pad_x + badge_sz + 0.14),
+            PptxInches(hdr_top),
+            PptxInches(card_w - 2 * pad_x - badge_sz - 0.14),
+            PptxInches(badge_sz),
+        )
+        tft = t_title.text_frame
+        _set_tf_margins(tft, left=0, right=0, top=0, bottom=0)
+        tft.vertical_anchor = MSO_ANCHOR.MIDDLE
+        pt_h = tft.paragraphs[0]
+        pt_h.text = (item.title or "").strip()
+        pt_h.font.name = "Segoe UI"
+        pt_h.font.size = PptxPt(title_pt)
+        pt_h.font.bold = True
+        pt_h.font.color.rgb = _pptx_rgb(theme.text_primary)
+
+        div_y = hdr_top + badge_sz + 0.10
+        divider = _add_card_header_divider(slide, theme, left + pad_x, div_y, card_w - 2 * pad_x)
+
+        body_top = div_y + 0.12
+        tbox = slide.shapes.add_textbox(
+            PptxInches(left + pad_x),
+            PptxInches(body_top),
+            PptxInches(card_w - 2 * pad_x),
+            PptxInches(max(0.6, (top + card_h) - body_top - 0.16)),
+        )
+        tf = tbox.text_frame
+        _set_tf_margins(tf, left=0.02, right=0.02, top=0.02, bottom=0.02)
+        tf.vertical_anchor = MSO_ANCHOR.MIDDLE if (is_hero and len(item.details or []) <= 4) else MSO_ANCHOR.TOP
+        item_clean = SubItem(label=None, title="", details=item.details, highlight=item.highlight)
+        _populate_item_text(
+            tf,
+            item_clean,
+            theme,
+            title_pt=title_pt,
+            detail_pt=detail_pt,
+            line_spacing=line_sp,
+            para_gap_pt=para_gap * 0.65,
+            max_details=5 if is_hero else 3,
+        )
+        groups.append([card.shape_id, strip.shape_id, badge.shape_id, t_title.shape_id, divider.shape_id, tbox.shape_id])
 
     return groups
 
@@ -1398,20 +1640,30 @@ def _render_comparison_layout(
     items: List[SubItem],
     content_top: float,
 ) -> List[List[int]]:
-    """Side-by-side 2-column comparison cards with strict top-aligned body & equal footer zones."""
+    """Side-by-side 2-column comparison cards (or full-width hero card if 1 item) with strict equal zones."""
     groups: List[List[int]] = []
     avail_h = 6.82 - content_top
     margin_x = 0.65
     gap_x = 0.36
-    col_w = (13.333 - 2 * margin_x - gap_x) / 2
     header_colors = [theme.primary, theme.secondary]
     pair = items[:2]
+    cols = max(1, len(pair))
+    is_single_cmp = cols == 1
+    col_w = (13.333 - 2 * margin_x - gap_x * (cols - 1)) / cols
     hdr_pt, body_pt, line_sp, para_gap = _compute_adaptive_sizes(
-        pair, base_title=20.0, base_detail=17.5, dense_threshold=220, very_dense_threshold=340
+        pair,
+        base_title=24.0 if is_single_cmp else 20.0,
+        base_detail=21.0 if is_single_cmp else 17.5,
+        dense_threshold=320 if is_single_cmp else 240,
+        very_dense_threshold=480 if is_single_cmp else 360,
     )
+    if is_single_cmp:
+        line_sp = max(line_sp, 1.35)
+        para_gap = max(para_gap, 11.0)
 
     hl_texts = [it.highlight.strip() for it in pair if it.highlight and it.highlight.strip()]
     row_hl_h = (1.10 if max(len(t) for t in hl_texts) > 68 else 0.90) if hl_texts else 0.0
+    cmp_hl_pt = 17.5 if is_single_cmp else 14.5
 
     for idx, item in enumerate(pair):
         left = margin_x + idx * (col_w + gap_x)
@@ -1441,7 +1693,9 @@ def _render_comparison_layout(
         )
         tfb = body_box.text_frame
         _set_tf_margins(tfb, left=0.02, right=0.02, top=0.02, bottom=0.02)
-        tfb.vertical_anchor = MSO_ANCHOR.TOP
+        tfb.vertical_anchor = (
+            MSO_ANCHOR.MIDDLE if (is_single_cmp and len(item.details or []) <= 4) else MSO_ANCHOR.TOP
+        )
 
         first = True
         for det in item.details or [item.title]:
@@ -1474,7 +1728,7 @@ def _render_comparison_layout(
                 width=col_w - 0.48,
                 height=row_hl_h,
                 text=item.highlight,
-                font_pt=14.5,
+                font_pt=cmp_hl_pt,
             )
             grp_ids.append(hl_box.shape_id)
 
@@ -1499,24 +1753,30 @@ def _render_two_columns_layout(
     avail_h = 6.82 - content_top
     margin_x = 0.65
     gap_x = 0.32
-    col_w = (13.333 - 2 * margin_x - gap_x) / 2
 
     mid = (len(items) + 1) // 2
-    columns = [items[:mid], items[mid:]]
-    both_single = all(len(c) == 1 for c in columns if c)
+    columns = [c for c in [items[:mid], items[mid:]] if c]
+    num_cols = max(1, len(columns))
+    col_w = (13.333 - 2 * margin_x - gap_x * (num_cols - 1)) / num_cols
+    both_single = all(len(c) == 1 for c in columns)
+    is_hero_single_col = num_cols == 1 and both_single
     max_col_items = max((len(c) for c in columns), default=1)
 
-    base_t = 21.5 if both_single else (18.5 if max_col_items == 2 else 16.0)
-    base_d = 18.0 if both_single else (15.5 if max_col_items == 2 else 13.8)
+    base_t = 25.0 if is_hero_single_col else (21.5 if both_single else (18.5 if max_col_items == 2 else 16.0))
+    base_d = 21.5 if is_hero_single_col else (18.0 if both_single else (15.5 if max_col_items == 2 else 13.8))
     # Shared font size computed across BOTH columns so left & right match identically
     title_pt, detail_pt, line_sp, para_gap = _compute_adaptive_sizes(
         items,
         base_title=base_t,
         base_detail=base_d,
-        dense_threshold=240,
-        very_dense_threshold=380,
+        dense_threshold=320 if is_hero_single_col else 240,
+        very_dense_threshold=480 if is_hero_single_col else 380,
         per_item=both_single,
     )
+    if is_hero_single_col:
+        line_sp = max(line_sp, 1.35)
+        para_gap = max(para_gap, 11.0)
+    col_hl_pt = 17.5 if is_hero_single_col else 14.5
 
     # Uniform header & footer zone metrics for 1-item-per-column mode
     if both_single:
@@ -1602,7 +1862,9 @@ def _render_two_columns_layout(
             )
             tf = tbox.text_frame
             _set_tf_margins(tf, left=0.02, right=0.02, top=0.02, bottom=0.02)
-            tf.vertical_anchor = MSO_ANCHOR.TOP
+            tf.vertical_anchor = (
+                MSO_ANCHOR.MIDDLE if (is_hero_single_col and len(item.details or []) <= 4) else MSO_ANCHOR.TOP
+            )
 
             first_d = True
             for det in (item.details or [])[:5]:
@@ -1615,7 +1877,7 @@ def _render_two_columns_layout(
                 pd.line_spacing = line_sp
                 first_d = False
                 rb = pd.add_run()
-                rb.text = "▸  "
+                rb.text = "•  "
                 rb.font.name = "Segoe UI"
                 rb.font.size = PptxPt(detail_pt)
                 rb.font.bold = True
@@ -1637,7 +1899,7 @@ def _render_two_columns_layout(
                     width=col_w - 0.56,
                     height=shared_hl_h,
                     text=item.highlight,
-                    font_pt=14.5,
+                    font_pt=col_hl_pt,
                 )
                 grp_ids.append(hl_box.shape_id)
             item_global_idx += 1
@@ -1720,8 +1982,13 @@ def _render_highlight_layout(
         cols = min(2, len(items))
         gap_x = 0.30
         col_w = (total_w - gap_x * (cols - 1)) / cols
+        is_single_hl = cols == 1
         title_pt, detail_pt, line_sp, para_gap = _compute_adaptive_sizes(
-            items[:2], base_title=20.5, base_detail=17.0
+            items[:2],
+            base_title=24.0 if is_single_hl else 20.5,
+            base_detail=20.5 if is_single_hl else 17.0,
+            dense_threshold=300 if is_single_hl else 230,
+            very_dense_threshold=460 if is_single_hl else 380,
         )
         for idx, item in enumerate(items[:2]):
             left = margin_x + idx * (col_w + gap_x)
@@ -2580,7 +2847,7 @@ def _render_timeline_layout(
             pd.line_spacing = line_sp
             first_d = False
             rb = pd.add_run()
-            rb.text = "▸ "
+            rb.text = "• "
             rb.font.name = "Segoe UI"
             rb.font.size = PptxPt(detail_pt)
             rb.font.bold = True
@@ -2666,14 +2933,14 @@ def _chunk_items_for_layout(items: List[SubItem], layout: LayoutType) -> List[Li
 
     # Layout-specific comfort budgets (max_items, max_visual_lines_per_slide, chars_per_line, max_details_per_item)
     budgets = {
-        "cards": (4, 16, 34, 4),
-        "numbered_steps": (6, 15, 48, 3),
+        "cards": (4, 24, 36, 4),
+        "numbered_steps": (6, 22, 38, 4),
         "timeline": (5, 18, 28, 4),
-        "comparison": (2, 16, 40, 5),
-        "two_columns": (4, 14, 40, 5),
-        "highlight": (2, 12, 42, 4),
-        "bullets": (4, 11, 68, 5),
-        "auto": (4, 12, 52, 5),
+        "comparison": (2, 24, 42, 5),
+        "two_columns": (4, 22, 42, 5),
+        "highlight": (2, 16, 46, 5),
+        "bullets": (4, 12, 68, 5),
+        "auto": (4, 14, 52, 5),
     }
     max_items, max_lines, cpl, max_dets = budgets.get(layout, (4, 12, 52, 5))
 
@@ -2682,18 +2949,22 @@ def _chunk_items_for_layout(items: List[SubItem], layout: LayoutType) -> List[Li
     # Special rule for cards: only allow 4 cards (2x2) when all items are concise (<= 4 lines & no heavy highlight)
     if layout == "cards" and len(normalized) >= 4:
         has_heavy_card = any(
-            _estimate_item_visual_lines(it, chars_per_line=34) >= 6
+            _estimate_item_visual_lines(it, chars_per_line=36) >= 5
             or (bool(it.highlight and it.highlight.strip()) and len(it.details or []) >= 2)
             for it in normalized
         )
         if has_heavy_card:
             max_items = 3
 
-    # Special rule for numbered_steps: if steps have multi-line details, cap at 4 per slide
-    if layout == "numbered_steps":
-        avg_lines = sum(_estimate_item_visual_lines(it, chars_per_line=48) for it in normalized) / max(1, len(normalized))
-        if avg_lines >= 3.2:
-            max_items = 4
+    # Special rule for numbered_steps: 2-3 steps render as horizontal flow columns; cap 4+ heavy steps cleanly
+    if layout == "numbered_steps" and len(normalized) >= 4:
+        has_heavy_step = any(
+            _estimate_item_visual_lines(it, chars_per_line=38) >= 5
+            or (bool(it.highlight and it.highlight.strip()) and len(it.details or []) >= 2)
+            for it in normalized
+        )
+        if has_heavy_step:
+            max_items = 3
 
     chunks: List[List[SubItem]] = []
     cur_chunk: List[SubItem] = []
@@ -2713,6 +2984,11 @@ def _chunk_items_for_layout(items: List[SubItem], layout: LayoutType) -> List[Li
 
     if cur_chunk:
         chunks.append(cur_chunk)
+
+    # Anti-orphan rebalancing: avoid [3, 1] split on multi-card/column/step layouts -> rebalance to [2, 2]
+    if layout in ("cards", "two_columns", "numbered_steps") and len(chunks) >= 2 and len(chunks[-1]) == 1 and len(chunks[-2]) == 3:
+        moved = chunks[-2].pop()
+        chunks[-1].insert(0, moved)
 
     return chunks or [[]]
 
@@ -2863,9 +3139,18 @@ def generate_ppt(data: LessonPlan) -> bytes:
         _set_tf_margins(tfm2, left=0, right=0, top=0, bottom=0)
         pm2 = tfm2.paragraphs[0]
         sec_total = sum(len(c.sections) for c in chapters)
+        first_ch_lbl = (chapters[0].chapter_number or "").strip().lower() if chapters else ""
+        if first_ch_lbl.startswith("mục"):
+            unit_lbl = "Mục lớn"
+        elif first_ch_lbl.startswith("phần"):
+            unit_lbl = "Phần"
+        elif first_ch_lbl.startswith("bài"):
+            unit_lbl = "Bài"
+        else:
+            unit_lbl = "Chương"
         pm2.text = cover_ctext.get(
             "cover_stats",
-            f"{len(chapters)} Chương  •  {sec_total} Mục nội dung chính",
+            f"{len(chapters)} {unit_lbl}  •  {sec_total} Nội dung chính",
         )
         pm2.font.name = "Segoe UI"
         pm2.font.size = PptxPt(15.5)
@@ -2921,8 +3206,23 @@ def generate_ppt(data: LessonPlan) -> bytes:
         card_h = (avail_h - gap_y * (rows - 1)) / rows
         accent_cycle = [theme.primary, theme.secondary, theme.accent]
 
-        title_pt = (19.5 if cols == 3 else 22.0) if is_single_row else 16.5
-        sec_pt = (15.0 if cols == 3 else 16.5) if is_single_row else 13.0
+        import math
+        toc_cpl = 72 if cols == 1 else (34 if cols == 2 else 22)
+        max_toc_visual_lines = max(
+            (
+                sum(max(1, math.ceil(len((s.header or "").strip()) / toc_cpl)) for s in ch.sections[: (9 if is_single_row else 6)])
+                for ch in visible_ch
+            ),
+            default=1,
+        )
+        is_dense_toc = (max_toc_visual_lines >= 7) if is_single_row else (max_toc_visual_lines >= 4)
+        is_very_dense_toc = (max_toc_visual_lines >= 10) if is_single_row else (max_toc_visual_lines >= 6)
+
+        title_pt = (17.5 if is_very_dense_toc else (19.5 if cols == 3 else 21.0)) if is_single_row else 16.5
+        if is_single_row:
+            sec_pt = 11.8 if is_very_dense_toc else (13.2 if is_dense_toc else (14.5 if cols == 3 else 15.8))
+        else:
+            sec_pt = 11.2 if is_dense_toc else 12.8
 
         for r in range(rows):
             row_indices = [i for i in range(r * cols, min(total_ch, (r + 1) * cols))]
@@ -3002,13 +3302,17 @@ def generate_ppt(data: LessonPlan) -> bytes:
                 _set_tf_margins(tfs, left=0.02, right=0.02, top=0.02, bottom=0.02)
                 tfs.vertical_anchor = MSO_ANCHOR.TOP
 
-                for s_idx, sec in enumerate(ch.sections[:5]):
+                max_toc_secs = 9 if is_single_row else 6
+                toc_space_before = (
+                    3 if is_very_dense_toc else (5 if is_dense_toc else (11 if is_single_row else 5))
+                )
+                for s_idx, sec in enumerate(ch.sections[:max_toc_secs]):
                     ps = tfs.paragraphs[0] if s_idx == 0 else tfs.add_paragraph()
-                    ps.space_before = PptxPt(0 if s_idx == 0 else (11 if is_single_row else 5))
-                    ps.space_after = PptxPt(2)
-                    ps.line_spacing = 1.24
+                    ps.space_before = PptxPt(0 if s_idx == 0 else toc_space_before)
+                    ps.space_after = PptxPt(1.5 if is_dense_toc else 2)
+                    ps.line_spacing = 1.15 if is_dense_toc else 1.24
 
-                    num_lbl = (sec.numbering or f"{s_idx + 1}").strip().rstrip(".")
+                    num_lbl = _clean_section_numbering(sec.numbering, s_idx)
                     rn = ps.add_run()
                     rn.text = f"{num_lbl}.  "
                     rn.font.name = "Segoe UI"
@@ -3111,7 +3415,7 @@ def generate_ppt(data: LessonPlan) -> bytes:
                     ps = tfl.paragraphs[0] if s_idx == 0 else tfl.add_paragraph()
                     ps.space_before = PptxPt(10 if s_idx > 0 else 0)
                     r_arr = ps.add_run()
-                    r_arr.text = "▸   "
+                    r_arr.text = "•   "
                     r_arr.font.name = "Segoe UI"
                     r_arr.font.size = PptxPt(18)
                     r_arr.font.bold = True

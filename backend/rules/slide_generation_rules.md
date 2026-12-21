@@ -28,12 +28,24 @@ Bộ quy tắc này áp dụng **tổng quát cho mọi thể loại tài liệu
 
 ## 2. LUẬT PHÂN CẤP LINH HOẠT & ĐÁNH SỐ LIỀN MẠCH
 
-1. **Cấp 1 — Đơn vị lớn (`chapters`)**:
-   - Tự động nhận diện cấp cao nhất có trong tài liệu: `Chương`, `Phần`, `Bài`, `Chủ đề`, `Chuyên đề`, `Unit`, `Module`…
-   - Giữ đúng nhãn gốc của tài liệu (ví dụ tài liệu ghi `Bài 1`, `Bài 2` thì dùng `Bài 1`, `Bài 2`; ghi `Chương 2`, `Chương 3` thì giữ `Chương 2`, `Chương 3`).
-   - Nếu tài liệu là ghi chú tự do không có tên Chương/Bài, gom thành 1 phần duy nhất (hoặc chia theo các cụm chủ đề lớn tự nhiên) với `chapter_number` phù hợp.
-2. **Cấp 2 — Mục lớn (`sections`) — ĐÁNH SỐ LIỀN MẠCH**:
-   - Đánh số liền mạch trong mỗi Chương/Bài bằng hệ số thống nhất (`I, II, III, IV...` hoặc `1, 2, 3...` tùy hệ đánh số chủ đạo của tài liệu).
+1. **Cấp 1 — Đơn vị nhóm lớn (`chapters`) — TUYỆT ĐỐI TRUNG THỰC NHÃN GỐC (KHÔNG TỰ BỊA CHƯƠNG MỚI)**:
+   - Tự động nhận diện đúng cấp phân chia gốc trong tài liệu: `Chương`, `Mục`, `Phần`, `Bài`, `Chủ đề`, `Chuyên đề`, `Unit`, `Module`…
+   - **Nếu tài liệu có nhiều Chương thật** (`Chương 1`, `Chương 2`, `Chương 3`...): mỗi Chương là 1 phần tử trong `chapters` với `chapter_number` giữ nguyên (`"Chương 1"`, `"Chương 2"`...).
+   - **Nếu toàn bộ tài liệu CHỈ thuộc DUY NHẤT 1 Chương** (ví dụ cả file PDF là *Chương 1: Khái niệm về Triết học và Triết học Mác-Lênin*, bên trong chia thành **`I.`**, **`II.`**, **`III.`**):
+     - Đặt tên Chương đó làm `title` của cả bài thuyết trình (`"Chương 1: Khái niệm về Triết học và Triết học Mác-Lênin"`).
+     - Các phần tử trong mảng `chapters` tương ứng với các mục lớn `I.`, `II.`, `III.` **BẮT BUỘC đặt `chapter_number` là `"Mục I"`, `"Mục II"`, `"Mục III"`** (hoặc `"Phần I"`, `"Phần II"` nếu tài liệu ghi Phần).
+     - **TUYỆT ĐỐI CẤM tự biến mục `I.` và `II.` thành `"Chương 1"` và `"Chương 2"` khi tài liệu gốc chỉ có 1 Chương!**
+   - Nếu tài liệu là ghi chú tự do không có tên Chương/Mục/Bài, gom thành 1 phần duy nhất (hoặc chia theo các cụm chủ đề lớn tự nhiên với `chapter_number: "Phần 1"`, `"Phần 2"`).
+2. **Cấp 2 — Mục lớn & Tiểu mục độc lập (`sections`) — LUẬT 1 SLIDE = 1 CHỦ ĐỀ ĐỘC LẬP**:
+   - **Đánh số đơn gọn sạch (CẤM kiểu ghép `I.1`, `II.1`)**:
+     - Nếu `chapter_number` là `Mục I`, `Mục II` (hoặc `Phần I`, `Phần II`), các `sections` bên trong BẮT BUỘC đánh số đơn **`1`, `2`, `3`, `4`...** (TUYỆT ĐỐI KHÔNG ghi `I.1`, `I.2`, `II.1` vì nhãn `Mục I`/`Mục II` đã nằm ngay trên tiêu đề/breadcrumb rồi).
+     - Nếu `chapter_number` là `Chương 1`, `Chương 2` (tài liệu nhiều chương), đánh số đơn liền mạch **`I`, `II`, `III`...** hoặc **`1`, `2`, `3`...**
+   - **QUY TẮC VÀNG TÁCH TIỂU MỤC ĐỘC LẬP**: Khi một mục lớn (`I`, `II`, `III`) chứa các **tiểu mục con độc lập, khác chủ đề** (ví dụ Mục II gồm: `1. Các thời kỳ phát triển`, `2. Cuộc cách mạng trong triết học`, `3. Giai đoạn Lênin`), **BẮT BUỘC tách mỗi tiểu mục thành 1 `section` (1 slide) riêng biệt** với `numbering` đơn gọn `1`, `2`, `3` — **TUYỆT ĐỐI KHÔNG** nhét chung 2–3 tiểu mục khác chủ đề thành nhiều thẻ cạnh nhau trên cùng 1 slide!
+   - **KHI NÀO MỚI ĐƯỢC CHIA 2–3 THẺ/CỘT TRÊN CÙNG 1 SLIDE?**: Chỉ khi các `items` đó **cùng thuộc MỘT chủ đề / tiểu mục duy nhất** và có quan hệ logic trực tiếp:
+     - **So sánh / Đối chiếu / Tương đồng** (`comparison`): Trước năm 1945 vs Sau năm 1945; Duy vật vs Duy tâm; Phương pháp Biện chứng vs Siêu hình; Ưu điểm vs Nhược điểm.
+     - **2 mặt / 2 vế song song của CÙNG 1 vấn đề** (`two_columns`): Nguồn gốc nhận thức & Nguồn gốc xã hội; Lý thuyết & Ví dụ minh họa; Mặt thứ nhất & Mặt thứ hai của vấn đề cơ bản.
+     - **Các yếu tố cấu thành / đặc trưng đồng đẳng của CÙNG 1 khái niệm** (`cards`): 3 tiền đề khoa học tự nhiên (Bảo toàn năng lượng • Tế bào • Tiến hóa); 4 đơn vị ngôn ngữ (Âm vị • Hình vị • Từ • Câu).
+     - **Các giai đoạn nối tiếp của CÙNG 1 tiến trình** (`timeline` / `numbered_steps`): 1841–1844 → 1844–1848 → 1848–1895.
    - Nếu bản viết tay bị nhảy số hoặc lặp số trong cùng một Chương (ví dụ nhảy `I → III` hoặc lặp `II` hai lần), **tự đánh số lại liền mạch** theo đúng thứ tự xuất hiện.
    - Trường `header` chỉ chứa tên mục sạch, **không lặp lại tiền tố số thứ tự** đã nằm trong `numbering`.
    - Các khối cuối bài như *Bài tập*, *Thực hành*, *Ví dụ áp dụng*, *Tổng kết* có thể đứng thành mục riêng rõ ràng.
@@ -50,15 +62,16 @@ Bộ quy tắc này áp dụng **tổng quát cho mọi thể loại tài liệu
    - **Đoạn dài hoặc viết lan man kiểu văn xuôi** có nguy cơ làm tràn khung / ép nhỏ chữ: tinh chỉnh câu chữ súc tích hơn hoặc tách thành 2 gạch đầu dòng rõ ý sao cho **giữ đủ 100% thông tin gốc** mà vẫn thoáng đẹp.
 2. **Ngưỡng độ dài tối ưu để bố cục luôn cân đối**:
    - **Tiêu đề thẻ / cột (`item.title`)**: ưu tiên ngắn gọn **≤ 7–8 từ** (gọn trong 1–2 dòng); giữ độ dài tiêu đề các cột song song tương đương nhau để hàng tiêu đề đẹp mắt.
-   - **Mỗi gạch đầu dòng (`details[i]`)**: lý tưởng **≤ 20–24 từ**; câu quá dài nên tách ý.
+   - **Mỗi gạch đầu dòng (`details[i]`)**: mỗi ý độc lập BẮT BUỘC tách thành **1 phần tử riêng trong mảng `details`** (TUYỆT ĐỐI KHÔNG gộp 2–3 ý vào chung 1 chuỗi bằng dấu `•` hay `;`); mỗi dòng lý tưởng **≤ 20–24 từ**.
    - **Điểm nhấn (`highlight`)**: gọn trong **≤ 22 từ** để hiển thị trọn vẹn trong hộp nhấn mà không bị quá cao.
-3. **Luật CHỦ ĐỘNG TÁCH SLIDE khi nội dung dày**:
-   - **Nguyên tắc vàng**: Luôn ưu tiên **chữ to, thoáng, dễ đọc**; thà tách thành 2 slide liên tiếp còn hơn nhồi hết vào 1 slide bí bách.
-   - `cards`: chỉ xếp **4 thẻ (2×2)** khi mỗi thẻ thật gọn (≤ 3 gạch đầu dòng ngắn); nếu thẻ dày hoặc có hộp `highlight` dài thì chỉ đặt **2–3 thẻ/slide**, phần còn lại sang slide tiếp theo.
-   - `two_columns` / `comparison`: tổng lượng chữ trên 1 slide không quá ~10–12 dòng và 2 cột cân đối nhau; nếu dài hơn thì tách thành 2 slide liên tiếp.
-   - `numbered_steps`: tối đa **5–6 bước/slide** nếu mỗi bước ngắn (1–2 dòng), hoặc **3–4 bước/slide** nếu mỗi bước có mô tả chi tiết.
-   - `bullets`: tối đa **9–10 dòng chi tiết/slide** (≤ 4 ý lớn).
-   - Nếu một mục có **> 5 ý chính**, **> 10–12 dòng chi tiết**, hoặc **1 ý đơn lẻ có > 5 gạch đầu dòng dài**, chủ động tách thành các mục/slide liên tiếp có tiêu đề rõ ràng.
+3. **Luật CHỦ ĐỘNG TÁCH SLIDE & CÂN ĐỐI TỶ LỆ KHUNG HÌNH (ƯU TIÊN DỄ ĐỌC, KHÔNG TRỐNG LỆCH)**:
+   - **Nguyên tắc vàng**: Luôn ưu tiên **chữ to, thoáng, đầy đặn khung 16:9**; không nhồi quá bí chữ, nhưng cũng **không xé vụn** thành các slide chỉ có 1 thẻ cụt ngủn hay tách rời 2 vế so sánh `A` và `B`.
+   - **`comparison` (Đối chiếu A & B)**: BẮT BUỘC đi theo **cặp đúng 2 `items` cân đối nhau** (mỗi cột ≤ 4 gạch đầu dòng súc tích + tối đa 1 `highlight` ngắn) để A và B luôn đặt **song song 2 bên trên cùng 1 slide**; không dùng `comparison` cho 1 mục đơn lẻ.
+   - **`cards`**: ưu tiên **2 hoặc 3 thẻ/slide** khi mỗi thẻ có 2–4 gạch đầu dòng; chỉ xếp **4 thẻ (2×2)** khi mỗi thẻ thật gọn (≤ 3 gạch đầu dòng ngắn); tránh dùng `cards` khi chỉ có **1 item duy nhất** (khi chỉ có 1 ý trọng tâm thì ưu tiên `highlight` hoặc bổ sung đủ 2–3 khía cạnh ngang hàng của mục đó).
+   - **`two_columns`**: ưu tiên **2 hoặc 4 `items` cân đối** giữa cột trái và cột phải; tổng lượng chữ mỗi cột vừa vặn (~3–5 gạch đầu dòng/cột) để không bị tách rời sang trang sau.
+   - **`numbered_steps`**: tối đa **5–6 bước/slide** nếu mỗi bước ngắn (1–2 dòng), hoặc **3–4 bước/slide** nếu mỗi bước có mô tả chi tiết.
+   - **`bullets`**: tối đa **9–10 dòng chi tiết/slide** (≤ 4 ý lớn).
+   - Nếu một mục có **> 5 ý chính**, **> 12 dòng chi tiết trong 1 cột**, hoặc **1 ý đơn lẻ có > 5 gạch đầu dòng dài**, chủ động tách thành các mục/slide liên tiếp có tiêu đề rõ ràng và số lượng thẻ cân xứng giữa các slide (ví dụ 4 thẻ nặng chia `2 + 2`, tránh chia `3 + 1`).
 
 ---
 

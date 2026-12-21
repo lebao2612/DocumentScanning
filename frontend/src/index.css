@@ -137,3 +137,126 @@
 .anim-zoom_in {
   animation: elemZoomIn 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
+
+/* ==========================================
+   CUTE MASCOT WALKING ON SPINNING EARTH LOADER
+   ========================================== */
+@keyframes earthSpinCCW {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+@keyframes mascotBounce {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes mascotLegA {
+  0%, 100% {
+    transform: rotate(-22deg);
+  }
+  50% {
+    transform: rotate(22deg);
+  }
+}
+
+@keyframes mascotLegB {
+  0%, 100% {
+    transform: rotate(22deg);
+  }
+  50% {
+    transform: rotate(-22deg);
+  }
+}
+
+@keyframes mascotArmSwing {
+  0%, 100% {
+    transform: rotate(-6deg);
+  }
+  50% {
+    transform: rotate(6deg);
+  }
+}
+
+@keyframes cloudDrift {
+  0%, 100% {
+    transform: translateX(-6px);
+  }
+  50% {
+    transform: translateX(8px);
+  }
+}
+
+@keyframes starTwinkle {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+}
+
+@keyframes loaderShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+.earth-spin-ccw {
+  transform-box: view-box;
+  transform-origin: 180px 218px;
+  animation: earthSpinCCW 13s linear infinite;
+}
+
+.mascot-bob {
+  animation: mascotBounce 0.56s ease-in-out infinite;
+}
+
+.mascot-leg-front {
+  transform-box: view-box;
+  transform-origin: 176px 116px;
+  animation: mascotLegA 0.56s ease-in-out infinite;
+}
+
+.mascot-leg-back {
+  transform-box: view-box;
+  transform-origin: 184px 116px;
+  animation: mascotLegB 0.56s ease-in-out infinite;
+}
+
+.mascot-arm-book {
+  transform-box: view-box;
+  transform-origin: 184px 92px;
+  animation: mascotArmSwing 0.56s ease-in-out infinite;
+}
+
+.cloud-drift-slow {
+  animation: cloudDrift 4.8s ease-in-out infinite;
+}
+
+.cloud-drift-fast {
+  animation: cloudDrift 3.6s ease-in-out infinite reverse;
+}
+
+.star-twinkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: starTwinkle 2.2s ease-in-out infinite;
+}
+
+.loader-shimmer {
+  animation: loaderShimmer 1.6s ease-in-out infinite;
+}

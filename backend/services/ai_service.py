@@ -1,10 +1,13 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 from pathlib import Path
 import re
-from typing import List
+import time
+from typing import List, Literal, Optional, Tuple
 from PIL import Image
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 
 from core.config import settings
 from models.schemas import (
@@ -54,45 +57,129 @@ def _prepare_image_for_vision(img: Image.Image, max_side: int = 1600) -> Image.I
     return resized.convert("RGB") if resized.mode not in ("RGB", "L") else resized
 
 
-def get_preferred_vision_models() -> List[str]:
-    """Returns prioritized Gemini models compatible with current Google Generative AI API."""
-    genai.configure(api_key=settings.GEMINI_API_KEY)
+_MODEL_CACHE: Tuple[float, List[str]] = (0.0, [])
+_MODEL_CACHE_TTL_SEC = 300.0
+_CLIENT_CACHE: Tuple[str, Optional[genai.Client]] = ("", None)
 
-    preferred_order = [
-        "models/gemini-2.5-flash",
-        "models/gemini-2.0-flash",
-        "models/gemini-flash-latest",
-        "models/gemini-2.5-pro",
-        "models/gemini-1.5-flash",
-    ]
+
+def _get_genai_client() -> genai.Client:
+    """Returns a cached google-genai Client for connection pooling across requests."""
+    global _CLIENT_CACHE
+    api_key = settings.GEMINI_API_KEY or ""
+    if not api_key:
+        raise ValueError("GEMINI_API_KEY chưa được cấu hình trong file backend/.env.")
+    cached_key, cached_client = _CLIENT_CACHE
+    if cached_client is not None and cached_key == api_key:
+        return cached_client
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=45_000),
+    )
+    _CLIENT_CACHE = (api_key, client)
+    return client
+
+_EXCLUDED_MODEL_TOKENS = (
+    "tts",
+    "clip",
+    "robotics",
+    "audio",
+    "deep-research",
+    "embedding",
+    "imagen",
+    "image",
+    "veo",
+    "aqa",
+    "transcribe",
+    "lyria",
+    "nano-banana",
+    "computer-use",
+    "antigravity",
+    "omni",
+    "live",
+    "decision",
+    "genie",
+    "neon",
+    "carbon",
+    "argon",
+    "gemini-2.0-flash",
+    "gemini-2.5-pro",
+    "gemini-3.1-pro",
+    "gemini-pro-latest",
+)
+
+
+def _discover_available_models() -> List[str]:
+    """Caches client.models.list() for 5 minutes to avoid redundant network overhead."""
+    global _MODEL_CACHE
+    now = time.monotonic()
+    ts, cached = _MODEL_CACHE
+    if cached and (now - ts) < _MODEL_CACHE_TTL_SEC:
+        return cached
 
     try:
-        discovered = [
-            m.name
-            for m in genai.list_models()
-            if "generateContent" in m.supported_generation_methods
-        ]
-        ordered_list = [pref for pref in preferred_order if pref in discovered]
-        for d in discovered:
-            if d not in ordered_list and not any(
-                x in d.lower()
-                for x in [
-                    "tts",
-                    "clip",
-                    "robotics",
-                    "audio",
-                    "deep-research",
-                    "embedding",
-                    "imagen",
-                    "veo",
-                    "aqa",
-                ]
-            ):
-                ordered_list.append(d)
-        return ordered_list if ordered_list else preferred_order
+        client = _get_genai_client()
+        discovered = []
+        for m in client.models.list():
+            actions = m.supported_actions or []
+            if "generateContent" in actions and m.name:
+                discovered.append(m.name)
+        _MODEL_CACHE = (now, discovered)
+        return discovered
     except Exception as e:
         logger.warning(f"Could not list models dynamically: {e}")
+        return []
+
+
+def get_preferred_vision_models(tier: Literal["quality", "fast_batch"] = "quality") -> List[str]:
+    """
+    Quota-aware model routing calibrated for Gemini Free & Paid tiers:
+    - 'fast_batch': Prioritizes high-RPD Flash Lite models (15 RPM / 500 RPD each) for multi-page
+      Map extraction & fast layout optimization, preserving flagship RPD quota.
+    - 'quality': Prioritizes flagship Flash models (3.8 / 3.6 / 3 / 4-hydrogen / helium — 20 RPD each)
+      for final synthesis & handwritten digitization, then gracefully falls back to 500-RPD Flash Lite.
+    """
+    if tier == "fast_batch":
+        preferred_order = [
+            "models/gemini-3.5-flash-lite",
+            "models/gemini-3.1-flash-lite",
+            "models/gemini-flash-lite-latest",
+            "models/gemini-2.5-flash-lite",
+            "models/gemini-3.8-flash",
+            "models/gemini-3.6-flash",
+            "models/gemini-3-flash-preview",
+            "models/gemini-4-hydrogen",
+            "models/gemini-helium",
+        ]
+    else:
+        preferred_order = [
+            "models/gemini-3.8-flash",
+            "models/gemini-3.6-flash",
+            "models/gemini-3-flash-preview",
+            "models/gemini-4-hydrogen",
+            "models/gemini-helium",
+            "models/gemini-flash-latest",
+            "models/gemini-3.5-flash-lite",
+            "models/gemini-3.1-flash-lite",
+            "models/gemini-2.5-flash-lite",
+        ]
+
+    discovered = _discover_available_models()
+    if not discovered:
         return preferred_order
+
+    ordered_list = [pref for pref in preferred_order if pref in discovered]
+    for d in discovered:
+        dl = d.lower()
+        if dl == "models/gemini-2.5-flash":
+            continue
+        if d not in ordered_list and not any(tok in dl for tok in _EXCLUDED_MODEL_TOKENS):
+            ordered_list.append(d)
+    return ordered_list if ordered_list else preferred_order
+
+
+def _is_rate_limit_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "429" in msg or "resourceexhausted" in msg or "quota" in msg or "rate limit" in msg
 
 
 def _extract_json_from_text(raw_text: str) -> dict:
@@ -111,50 +198,127 @@ def _extract_json_from_text(raw_text: str) -> dict:
 
     try:
         return json.loads(text)
-    except json.JSONDecodeError as jde:
-        logger.error(f"Failed to parse JSON response. Raw text was:\n{text[:1500]}")
-        raise ValueError(f"Gemini API trả về JSON không hợp lệ: {jde}")
+    except json.JSONDecodeError:
+        # Repair common LLM JSON slips such as trailing commas before } or ]
+        repaired = re.sub(r",(\s*[}\]])", r"\1", text)
+        try:
+            return json.loads(repaired)
+        except json.JSONDecodeError as jde:
+            logger.error(f"Failed to parse JSON response. Raw text was:\n{text[:1500]}")
+            raise ValueError(f"Gemini API trả về JSON không hợp lệ: {jde}")
 
 
-def _call_gemini_json(contents: list, temperature: float = 0.2) -> dict:
-    if not settings.GEMINI_API_KEY:
-        raise ValueError("GEMINI_API_KEY chưa được cấu hình trong file backend/.env.")
+def _build_thinking_config(
+    model_name: str,
+    tier: Literal["quality", "fast_batch"],
+) -> Optional[types.ThinkingConfig]:
+    """
+    Caps internal reasoning tokens so structured JSON slide generation runs 5-10x faster
+    instead of spending minutes on unconstrained hidden chain-of-thought.
+    """
+    ml = model_name.lower()
+    if any(tok in ml for tok in ("gemini-3", "gemini-4", "gemini-helium")):
+        level = types.ThinkingLevel.MINIMAL if tier == "fast_batch" else types.ThinkingLevel.LOW
+        return types.ThinkingConfig(thinking_level=level)
+    if "gemini-2.5" in ml:
+        budget = 0 if tier == "fast_batch" else 1024
+        return types.ThinkingConfig(thinking_budget=budget)
+    return None
 
-    genai.configure(api_key=settings.GEMINI_API_KEY)
-    model_candidates = get_preferred_vision_models()
+
+def _call_gemini_json(
+    contents: list,
+    temperature: float = 0.2,
+    tier: Literal["quality", "fast_batch"] = "quality",
+) -> dict:
+    client = _get_genai_client()
+    model_candidates = get_preferred_vision_models(tier=tier)
 
     response = None
     last_exception = None
 
-    for model_name in model_candidates[:6]:
+    for model_name in model_candidates[:10]:
         try:
-            logger.info(f"Attempting Gemini generation with model: {model_name}")
-            model = genai.GenerativeModel(model_name)
+            t0 = time.monotonic()
+            thinking_cfg = _build_thinking_config(model_name, tier)
+            think_desc = (
+                thinking_cfg.thinking_level.value
+                if thinking_cfg and thinking_cfg.thinking_level
+                else (
+                    f"budget={thinking_cfg.thinking_budget}"
+                    if thinking_cfg and thinking_cfg.thinking_budget is not None
+                    else "default"
+                )
+            )
+            logger.info(
+                f"Attempting Gemini generation [{tier} | think={think_desc}] with model: {model_name}"
+            )
+
+            primary_cfg = types.GenerateContentConfig(
+                temperature=temperature,
+                response_mime_type="application/json",
+                thinking_config=thinking_cfg,
+            )
             try:
-                response = model.generate_content(
-                    contents,
-                    generation_config={
-                        "temperature": temperature,
-                        "response_mime_type": "application/json",
-                    },
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=primary_cfg,
                 )
-            except Exception:
-                response = model.generate_content(
-                    contents,
-                    generation_config={"temperature": temperature},
+            except Exception as inner_err:
+                # Never burn a second request on the same model if it hit 429/quota or a network error
+                err_lower = str(inner_err).lower()
+                is_config_rejection = any(
+                    tok in err_lower for tok in ("thinking", "invalid", "unsupported", "400", "mime")
                 )
+                if _is_rate_limit_error(inner_err) or not is_config_rejection:
+                    raise inner_err
+                # Retry gracefully without thinking_config (some preview models reject thinking params)
+                logger.warning(
+                    f"Model {model_name} rejected primary config ({inner_err}); retrying without thinking_config"
+                )
+                try:
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=contents,
+                        config=types.GenerateContentConfig(
+                            temperature=temperature,
+                            response_mime_type="application/json",
+                        ),
+                    )
+                except Exception as inner_err2:
+                    if _is_rate_limit_error(inner_err2):
+                        raise inner_err2
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=contents,
+                        config=types.GenerateContentConfig(temperature=temperature),
+                    )
 
             if response and response.text:
-                logger.info(f"Successfully generated response with model: {model_name}")
-                break
+                parsed = _extract_json_from_text(response.text)
+                elapsed = time.monotonic() - t0
+                usage = getattr(response, "usage_metadata", None)
+                usage_str = ""
+                if usage:
+                    usage_str = (
+                        f" (tokens: in={usage.prompt_token_count or 0}, "
+                        f"thoughts={usage.thoughts_token_count or 0}, "
+                        f"out={usage.candidates_token_count or 0})"
+                    )
+                logger.info(
+                    f"Successfully generated response with {model_name} in {elapsed:.2f}s{usage_str}"
+                )
+                return parsed
         except Exception as e:
-            logger.warning(f"Model {model_name} failed: {e}")
             last_exception = e
+            if _is_rate_limit_error(e):
+                logger.warning(f"Model {model_name} hit rate/quota limit (429) — rotating to next model...")
+                time.sleep(0.8)
+            else:
+                logger.warning(f"Model {model_name} failed: {e}")
 
-    if not response or not response.text:
-        raise RuntimeError(f"Không thể nhận phản hồi từ Gemini API: {last_exception}")
-
-    return _extract_json_from_text(response.text)
+    raise RuntimeError(f"Không thể nhận phản hồi từ Gemini API: {last_exception}")
 
 
 _RESEARCH_SCHEMA_SNIPPET = """
@@ -167,7 +331,7 @@ _RESEARCH_SCHEMA_SNIPPET = """
   "subject": "Lĩnh vực / Học phần / Môn học",
   "chapters": [
     {
-      "chapter_number": "Phần 1 (hoặc Chương X theo sách)",
+      "chapter_number": "Đúng nhãn gốc: 'Chương 1', 'Chương 2' CHỈ KHI tài liệu có nhiều Chương; nếu cả file chỉ có 1 Chương gồm các mục I, II thì dùng 'Mục I', 'Mục II' (CẤM tự bịa Chương 2)",
       "title": "Tên chương / phần nghiên cứu",
       "overview": "1 câu khái quát trọng tâm chương (12-20 từ)",
       "sections": [
@@ -226,7 +390,7 @@ Chỉ trả về raw JSON hợp lệ, KHÔNG kèm markdown ```json.
 
 
 def _extract_book_batch_notes(batch_images: List[Image.Image], batch_idx: int, page_start: int) -> dict:
-    """Stage 1 of Map-Reduce for long book chapters (> 7 pages): faithful structured extraction per batch."""
+    """Stage 1 of Map-Reduce for long book chapters (> 8 pages): high-RPD Flash Lite extraction per batch."""
     page_end = page_start + len(batch_images) - 1
     prompt = (
         f"Bạn đang đọc Đợt {batch_idx} (Trang {page_start} đến Trang {page_end}) của một cuốn sách / tài liệu dài.\n"
@@ -235,7 +399,7 @@ def _extract_book_batch_notes(batch_images: List[Image.Image], batch_idx: int, p
         "- Ghi chú rõ các luận điểm lớn đang thiếu số liệu chứng minh (data_gaps) để bước tổng hợp tạo slide mẫu gợi ý số liệu.\n"
         "Trả về DUY NHẤT raw JSON:\n"
         "{\n"
-        '  "page_range": "1-6",\n'
+        f'  "page_range": "{page_start}-{page_end}",\n'
         '  "detected_subject": "Lĩnh vực/Môn học",\n'
         '  "chapter_headings": ["..."],\n'
         '  "key_topics": [\n'
@@ -244,49 +408,94 @@ def _extract_book_batch_notes(batch_images: List[Image.Image], batch_idx: int, p
         '  "data_gaps": ["Luận điểm trong sách thiếu số liệu thống kê cụ thể..."]\n'
         "}"
     )
-    return _call_gemini_json([prompt] + batch_images, temperature=0.1)
+    # Uses 'fast_batch' tier (Flash Lite 15 RPM / 500 RPD) to protect flagship RPD quota!
+    return _call_gemini_json([prompt] + batch_images, temperature=0.1, tier="fast_batch")
 
 
-def parse_lesson_plan_images(
-    images: List[Image.Image],
+def _split_text_chunks(text: str, max_chars: int = 16000) -> List[str]:
+    """Splits long digital PDF/DOCX text on paragraph boundaries for Map-Reduce synthesis."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return []
+    if len(cleaned) <= max_chars:
+        return [cleaned]
+
+    chunks: List[str] = []
+    cur: List[str] = []
+    cur_len = 0
+    for para in cleaned.split("\n\n"):
+        p_len = len(para) + 2
+        if cur and (cur_len + p_len > max_chars):
+            chunks.append("\n\n".join(cur))
+            cur = [para]
+            cur_len = p_len
+        else:
+            cur.append(para)
+            cur_len += p_len
+    if cur:
+        chunks.append("\n\n".join(cur))
+    return chunks
+
+
+def _extract_text_chunk_notes(chunk_text: str, chunk_idx: int, total_chunks: int) -> dict:
+    """Stage 1 of Map-Reduce for long digital PDF / Word documents using high-RPD Flash Lite."""
+    prompt = (
+        f"Bạn đang đọc Phần {chunk_idx}/{total_chunks} của một tài liệu PDF / Word dài.\n"
+        "Hãy trích xuất đầy đủ, trung thực mọi thông tin học thuật quan trọng dưới dạng JSON:\n"
+        "- Giữ nguyên cấu trúc Chương/Mục, khái niệm, luận điểm, bảng số liệu thật, công thức, mốc thời gian.\n"
+        "- Ghi nhận rõ các luận điểm lớn còn thiếu số liệu chứng minh (data_gaps) để bước tổng hợp tạo slide mẫu gợi ý số liệu.\n"
+        "Trả về DUY NHẤT raw JSON:\n"
+        "{\n"
+        f'  "chunk": "{chunk_idx}/{total_chunks}",\n'
+        '  "detected_subject": "Lĩnh vực/Môn học",\n'
+        '  "chapter_headings": ["..."],\n'
+        '  "key_topics": [\n'
+        '    {"topic": "Tên chủ đề/mục", "facts": ["..."], "numbers_or_tables": ["..."], "quotes_or_formulas": ["..."]}\n'
+        "  ],\n"
+        '  "data_gaps": ["Luận điểm trong tài liệu thiếu số liệu thống kê cụ thể..."]\n'
+        "}\n\n"
+        f"NỘI DUNG PHẦN {chunk_idx}/{total_chunks}:\n{chunk_text}"
+    )
+    return _call_gemini_json([prompt], temperature=0.1, tier="fast_batch")
+
+
+def parse_lesson_plan_inputs(
+    images: Optional[List[Image.Image]] = None,
+    text_blocks: Optional[List[str]] = None,
     expand_abbreviations: bool = True,
     mode: PresentationMode = "lesson_plan",
 ) -> LessonPlan:
     """
-    Calls Google Gemini Vision API to digitize images in two specialized modes:
-    - 'lesson_plan': Faithful handwritten notes / lesson plan digitization.
-    - 'research_deck': Synthesizes dense book/textbook pages (supports large multi-page batches)
-      into a research-grade visual presentation with charts, tables, KPIs, timelines,
-      speaker notes, and proactive data-gap template slides with research suggestions.
+    Unified AI digitization & research synthesis supporting Images, PDF (text & scanned),
+    Word (.docx), and mixed uploads.
     """
-    prepared = [_prepare_image_for_vision(img) for img in images]
+    prepared = [_prepare_image_for_vision(img) for img in (images or [])]
+    combined_text = "\n\n".join(t.strip() for t in (text_blocks or []) if t and t.strip()).strip()
+
+    if not prepared and not combined_text:
+        raise ValueError("Không có nội dung ảnh hoặc văn bản nào để xử lý.")
 
     if mode == "research_deck":
-        return _parse_research_deck_images(prepared)
+        return _parse_research_deck_inputs(prepared, combined_text)
 
     rulebook = load_slide_generation_rules("lesson_plan")
     abbreviation_mode = (
         "CHẾ ĐỘ VIẾT TẮT: BẬT — Áp dụng giải mã chữ viết tắt tiếng Việt theo đúng ngữ cảnh môn học, tuyệt đối bảo toàn công thức/ký hiệu khoa học."
         if expand_abbreviations
-        else "CHẾ ĐỘ VIẾT TẮT: TẮT — Giữ nguyên cách viết và ký hiệu viết tắt như trong ảnh gốc."
+        else "CHẾ ĐỘ VIẾT TẮT: TẮT — Giữ nguyên cách viết và ký hiệu viết tắt như trong tài liệu gốc."
     )
 
-    prompt = (
-        "Bạn là chuyên gia OCR học thuật tiếng Việt và Kiến trúc sư Thiết kế Slide Thuyết trình.\n"
-        "Bạn nhận được 1 hoặc nhiều ảnh chụp vở ghi / giáo án viết tay theo đúng thứ tự trang.\n"
-        "Hãy đọc đầy đủ toàn bộ các trang và tuân thủ NGHIÊM NGẶT bộ quy tắc dưới đây:\n\n"
-        f"{rulebook}\n\n"
-        f"{abbreviation_mode}\n\n"
+    lesson_schema = (
         "ĐỊNH DẠNG ĐẦU RA BẮT BUỘC — CHỈ TRẢ VỀ JSON HỢP LỆ THEO ĐÚNG SCHEMA SAU:\n"
         "{\n"
         '  "mode": "lesson_plan",\n'
         '  "title": "Tên tổng quát của cả tài liệu / bài giảng",\n'
         '  "subtitle": "Phụ đề ngắn gọn hoặc null",\n'
-        '  "teacher_name": "Tên giáo viên / tác giả nếu có trong ảnh hoặc null",\n'
+        '  "teacher_name": "Tên giáo viên / tác giả nếu có hoặc null",\n'
         '  "subject": "Tên môn học / chủ đề nếu nhận diện được hoặc null",\n'
         '  "chapters": [\n'
         "    {\n"
-        '      "chapter_number": "Chương 1 (hoặc Bài 1 / Phần 1 đúng theo tài liệu)",\n'
+        '      "chapter_number": "Đúng nhãn gốc: dùng \'Chương 1\', \'Chương 2\' CHỈ KHI tài liệu thực sự có nhiều Chương; nếu cả tài liệu chỉ là 1 Chương gồm các mục lớn I, II thì đặt tên Chương ở title và dùng \'Mục I\', \'Mục II\' (TUYỆT ĐỐI KHÔNG tự bịa Chương 2)",\n'
         '      "title": "Tên chương / chủ đề lớn",\n'
         '      "overview": "1 câu tóm tắt phạm vi chương (12-20 từ) cho trang chuyển Chương.",\n'
         '      "sections": [\n'
@@ -311,52 +520,169 @@ def parse_lesson_plan_images(
         "Chỉ trả về raw JSON hợp lệ, KHÔNG kèm markdown ```json."
     )
 
-    data = _call_gemini_json([prompt] + prepared, temperature=0.15)
+    # Clean digital text (PDF/DOCX with zero scanned images) doesn't need heavy vision OCR:
+    # route to high-speed, 500-RPD Flash Lite (fast_batch) for 5-10x faster turnaround.
+    # Handwritten photos / scanned PDF pages keep flagship Vision ('quality' with capped thinking).
+    active_tier: Literal["quality", "fast_batch"] = "quality" if prepared else "fast_batch"
+
+    # For very long DOCX/PDF lesson plans (> 32k chars), Map-Reduce in parallel first so nothing gets truncated
+    if len(combined_text) > 32000:
+        chunks = _split_text_chunks(combined_text, max_chars=16000)
+
+        def _run_chunk(args: Tuple[int, str]) -> dict:
+            idx, ch_txt = args
+            if idx > 1:
+                time.sleep(0.25 * (idx - 1))
+            return _extract_text_chunk_notes(ch_txt, idx, len(chunks))
+
+        with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as pool:
+            extracted = list(pool.map(_run_chunk, enumerate(chunks, 1)))
+
+        prompt = (
+            "Bạn là chuyên gia số hóa giáo án và Kiến trúc sư Thiết kế Slide Thuyết trình.\n"
+            "Dưới đây là toàn bộ nội dung đã được trích xuất từ tài liệu Word/PDF dài.\n"
+            "Hãy chuyển hóa thành bài giảng PowerPoint chuẩn Chương–Mục tuân thủ NGHIÊM NGẶT bộ quy tắc:\n\n"
+            f"{rulebook}\n\n{abbreviation_mode}\n\n{lesson_schema}\n\n"
+            f"DỮ LIỆU TRÍCH XUẤT:\n{json.dumps(extracted, ensure_ascii=False)}"
+        )
+        data = _call_gemini_json([prompt] + prepared, temperature=0.15, tier=active_tier)
+    else:
+        source_note = (
+            "Bạn nhận được nội dung văn bản trích xuất từ tài liệu Word (.docx) / PDF (.pdf)"
+            + (" kèm theo ảnh chụp trang tài liệu" if prepared else "")
+            + "."
+            if combined_text
+            else "Bạn nhận được 1 hoặc nhiều ảnh chụp vở ghi / giáo án viết tay theo đúng thứ tự trang."
+        )
+        text_section = f"\n\nNỘI DUNG TÀI LIỆU GỐC:\n{combined_text}" if combined_text else ""
+        detail_hint = (
+            "\nLƯU Ý PHÂN CẤP CHƯƠNG/MỤC & TÁCH SLIDE:\n"
+            "- TRUNG THỰC CẤP CHƯƠNG/MỤC: Nếu toàn bộ tài liệu chỉ có 1 Chương duy nhất (VD: Chương 1) và bên trong chia thành mục I., II., III., "
+            "đặt tên Chương đó làm `title`, còn `chapter_number` trong `chapters` BẮT BUỘC ghi đúng `'Mục I'`, `'Mục II'`, `'Mục III'` — TUYỆT ĐỐI KHÔNG bịa thành `'Chương 1'`, `'Chương 2'`!\n"
+            "- TÁCH TIỂU MỤC ĐỘC LẬP: Khi mục lớn (I, II) có các tiểu mục con độc lập khác chủ đề (1., 2., 3.), "
+            "BẮT BUỘC tách mỗi tiểu mục thành 1 section (slide) riêng biệt và đánh số đơn gọn sạch `numbering`: `'1'`, `'2'`, `'3'`... (TUYỆT ĐỐI KHÔNG ghi kiểu ghép `'I.1'`, `'II.1'` vì tên `Mục I`/`Mục II` đã nằm trên thanh tiêu đề rồi).\n"
+            "- CHỈ đặt 2–3 thẻ/cột cạnh nhau trên cùng 1 slide khi đó là so sánh/đối chiếu/tương đồng (VD: trước 1945 vs sau 1945, "
+            "Duy vật vs Duy tâm) hoặc các thành phần/giai đoạn của CÙNG 1 chủ đề duy nhất; KHÔNG gộp 2 tiểu mục khác chủ đề vào chung 1 slide.\n"
+            if len(combined_text) > 6000
+            else "\nLƯU Ý PHÂN CẤP: Tuyệt đối không bịa thêm 'Chương 2' nếu tài liệu chỉ có 1 Chương (dùng 'Mục I', 'Mục II'). Khi một mục lớn có nhiều tiểu mục độc lập khác chủ đề, tách mỗi tiểu mục thành 1 slide riêng; chỉ đặt 2–3 thẻ/cột chung 1 slide khi so sánh/đối chiếu hoặc cùng 1 chủ đề.\n"
+        )
+        prompt = (
+            "Bạn là chuyên gia OCR học thuật tiếng Việt và Kiến trúc sư Thiết kế Slide Thuyết trình.\n"
+            f"{source_note}\n"
+            "Hãy đọc đầy đủ toàn bộ tài liệu và tuân thủ NGHIÊM NGẶT bộ quy tắc dưới đây:\n\n"
+            f"{rulebook}\n\n{abbreviation_mode}{detail_hint}\n\n{lesson_schema}{text_section}"
+        )
+        data = _call_gemini_json([prompt] + prepared, temperature=0.15, tier=active_tier)
+
     data["mode"] = "lesson_plan"
     return LessonPlan(**data)
 
 
-def _parse_research_deck_images(prepared_images: List[Image.Image]) -> LessonPlan:
+def parse_lesson_plan_images(
+    images: List[Image.Image],
+    expand_abbreviations: bool = True,
+    mode: PresentationMode = "lesson_plan",
+) -> LessonPlan:
+    """Backward-compatible wrapper for image-only callers."""
+    return parse_lesson_plan_inputs(
+        images=images,
+        text_blocks=None,
+        expand_abbreviations=expand_abbreviations,
+        mode=mode,
+    )
+
+
+def _parse_research_deck_inputs(
+    prepared_images: List[Image.Image],
+    combined_text: str = "",
+) -> LessonPlan:
     """
-    Turns 1..30+ textbook/book chapter pages into a polished Research Presentation Deck.
-    Uses 2-stage Map-Reduce automatically when more than 7 pages are uploaded so nothing gets lost.
+    Turns Images, digital PDFs, scanned PDFs, or Word (.docx) documents into a Research Presentation Deck.
+    Automatically runs 2-stage Map-Reduce on high-quota Flash Lite (15 RPM / 500 RPD) when content is large,
+    followed by 1 flagship Flash synthesis call.
     """
     rulebook = load_slide_generation_rules("research_deck")
+    needs_map_reduce = (
+        len(prepared_images) > 8
+        or len(combined_text) > 28000
+        or (bool(prepared_images) and len(combined_text) > 12000)
+    )
 
-    if len(prepared_images) > 7:
-        logger.info(f"Running 2-stage Map-Reduce research extraction for {len(prepared_images)} pages")
-        batch_size = 6
-        extracted_batches = []
-        for idx, start in enumerate(range(0, len(prepared_images), batch_size), 1):
-            batch = prepared_images[start : start + batch_size]
-            batch_data = _extract_book_batch_notes(batch, idx, start + 1)
-            extracted_batches.append(batch_data)
+    # Digital text-only PDF/DOCX runs on fast 500-RPD Flash Lite (10-15s vs 60-220s on overloaded flagship);
+    # Scanned/photographed book pages keep flagship Vision ('quality' with LOW thinking).
+    synth_tier: Literal["quality", "fast_batch"] = "quality" if prepared_images else "fast_batch"
+
+    if needs_map_reduce:
+        logger.info(
+            f"Running parallel 2-stage Map-Reduce research extraction: {len(prepared_images)} images, {len(combined_text)} text chars"
+        )
+        extracted_batches: List[dict] = []
+
+        # Map Stage A: Digital text chunks in parallel (up to 3 workers on 15-RPM Flash Lite)
+        if combined_text:
+            text_chunks = _split_text_chunks(combined_text, max_chars=16000)
+
+            def _run_text_chunk(args: Tuple[int, str]) -> dict:
+                idx, ch_txt = args
+                if idx > 1:
+                    time.sleep(0.25 * (idx - 1))
+                return _extract_text_chunk_notes(ch_txt, idx, len(text_chunks))
+
+            with ThreadPoolExecutor(max_workers=min(3, len(text_chunks))) as pool:
+                extracted_batches.extend(pool.map(_run_text_chunk, enumerate(text_chunks, 1)))
+
+        # Map Stage B: Image batches in parallel (up to 3 workers on 15-RPM Flash Lite)
+        if prepared_images:
+            batch_size = 8
+            image_jobs = [
+                (idx, start, prepared_images[start : start + batch_size])
+                for idx, start in enumerate(range(0, len(prepared_images), batch_size), 1)
+            ]
+
+            def _run_img_batch(args: Tuple[int, int, List[Image.Image]]) -> dict:
+                idx, start, batch = args
+                if idx > 1:
+                    time.sleep(0.35 * (idx - 1))
+                return _extract_book_batch_notes(batch, idx, start + 1)
+
+            with ThreadPoolExecutor(max_workers=min(3, len(image_jobs))) as pool:
+                extracted_batches.extend(pool.map(_run_img_batch, image_jobs))
 
         synth_prompt = (
             "Bạn là Giám đốc Nghiên cứu Học thuật & Chuyên gia Thiết kế Thuyết trình (chuẩn McKinsey / Hội thảo Khoa học).\n"
-            f"Dưới đây là toàn bộ nội dung đã được trích xuất đầy đủ từ {len(prepared_images)} trang sách liên tiếp.\n"
+            "Dưới đây là toàn bộ nội dung đã được trích xuất đầy đủ từ tài liệu gốc (PDF / Word / Ảnh trang sách).\n"
             "Hãy tổng hợp thành một BÀI THUYẾT TRÌNH NGHIÊN CỨU CHUẨN CHỈ, trực quan, đa dạng hình thức "
             "(biểu đồ `chart`, bảng ma trận `table`, chỉ số `stats_kpi`, dòng thời gian `timeline`, thẻ `cards`, so sánh `comparison`), "
             "đồng thời chủ động tạo 1–2 **Slide Mẫu Gợi ý Số liệu** (`is_data_placeholder: true` + `research_suggestion`) "
             "cho những luận điểm cần bổ sung số liệu thực chứng!\n\n"
             f"{rulebook}\n\n"
             f"{_RESEARCH_SCHEMA_SNIPPET}\n\n"
-            f"DỮ LIỆU TRÍCH XUẤT TỪ CÁC TRANG SÁCH:\n{json.dumps(extracted_batches, ensure_ascii=False)}"
+            f"DỮ LIỆU TRÍCH XUẤT TỪ TÀI LIỆU GỐC:\n{json.dumps(extracted_batches, ensure_ascii=False)}"
         )
-        data = _call_gemini_json([synth_prompt], temperature=0.25)
+        data = _call_gemini_json([synth_prompt], temperature=0.25, tier=synth_tier)
     else:
+        text_section = f"\n\nNỘI DUNG VĂN BẢN TỪ TÀI LIỆU (PDF / WORD):\n{combined_text}" if combined_text else ""
+        src_desc = (
+            f"{len(prepared_images)} trang ảnh"
+            if prepared_images and not combined_text
+            else (
+                "tài liệu văn bản PDF / Word"
+                if combined_text and not prepared_images
+                else f"tài liệu PDF/Word kèm {len(prepared_images)} trang ảnh"
+            )
+        )
         prompt = (
             "Bạn là Giám đốc Nghiên cứu Học thuật & Chuyên gia Thiết kế Thuyết trình (chuẩn McKinsey / Hội thảo Khoa học).\n"
-            f"Bạn nhận được {len(prepared_images)} trang sách / tài liệu chuyên ngành.\n"
-            "Hãy đọc sâu toàn bộ các trang và xây dựng một BÀI THUYẾT TRÌNH NGHIÊN CỨU CHUẨN CHỈ "
+            f"Bạn nhận được {src_desc} chuyên ngành.\n"
+            "Hãy đọc sâu toàn bộ nội dung và xây dựng một BÀI THUYẾT TRÌNH NGHIÊN CỨU CHUẨN CHỈ "
             "vừa đầy đủ thông tin cốt lõi, vừa trình bày trực quan bằng biểu đồ (`chart`), bảng ma trận (`table`), "
             "chỉ số (`stats_kpi`), dòng thời gian (`timeline`), thẻ (`cards`), so sánh (`comparison`) — "
             "và chủ động tạo 1–2 **Slide Mẫu Gợi ý Số liệu** (`is_data_placeholder: true` + `research_suggestion`) "
             "ở những chỗ bài nghiên cứu cần bổ sung thêm số liệu thống kê thực tế!\n\n"
             f"{rulebook}\n\n"
-            f"{_RESEARCH_SCHEMA_SNIPPET}"
+            f"{_RESEARCH_SCHEMA_SNIPPET}{text_section}"
         )
-        data = _call_gemini_json([prompt] + prepared_images, temperature=0.22)
+        data = _call_gemini_json([prompt] + prepared_images, temperature=0.22, tier=synth_tier)
 
     data["mode"] = "research_deck"
     plan = LessonPlan(**data)
@@ -378,13 +704,14 @@ def optimize_lesson_plan_layout(plan: LessonPlan) -> LessonPlan:
         f"{rulebook}\n\n"
         "YÊU CẦU BỔ SUNG:\n"
         "- Giữ nguyên 100% kiến thức, số liệu và ví dụ thực tế của người dùng, KHÔNG tự bịa hay xóa mất ý.\n"
-        "- Đánh số liền mạch I, II, III... trong từng Chương; không lặp layout quá 2 slide liên tiếp.\n"
+        "- Nếu một slide đang gộp 2–3 tiểu mục độc lập khác chủ đề (ví dụ '1. Các thời kỳ phát triển' và '2. Cách mạng trong triết học') vào chung 1 slide, BẮT BUỘC tách thành các section/slide riêng với số đơn gọn sạch `'1'`, `'2'`, `'3'`... (KHÔNG dùng kiểu ghép `'I.1'`, `'II.1'`). Chỉ giữ chung 2–3 cột/thẻ trên 1 slide khi là so sánh/đối chiếu/tương đồng hoặc các thành phần/giai đoạn của CÙNG 1 chủ đề.\n"
+        "- Đánh số đơn liền mạch `1, 2, 3...` (bên trong Mục I/II) hoặc `I, II, III...` (bên trong Chương 1/2); không lặp layout quá 2 slide liên tiếp.\n"
         "- Giữ nguyên cấu trúc chart_data / table_data / kpi_metrics / research_suggestion nếu đã có.\n"
         "- Trả về DUY NHẤT raw JSON hợp lệ theo đúng schema đầu vào.\n\n"
         f"INPUT JSON:\n{json.dumps(current_json, ensure_ascii=False)}"
     )
 
-    optimized_data = _call_gemini_json([prompt], temperature=0.25)
+    optimized_data = _call_gemini_json([prompt], temperature=0.25, tier="fast_batch")
     optimized = LessonPlan(**optimized_data)
     optimized.mode = plan.mode
     optimized.style = plan.style

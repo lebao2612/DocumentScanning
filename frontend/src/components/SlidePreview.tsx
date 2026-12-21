@@ -16,6 +16,7 @@ import {
   Eye,
   ImagePlus,
   Italic,
+  Layers,
   Maximize2,
   MessageSquare,
   Minimize2,
@@ -205,9 +206,18 @@ const normalizeBadgeLabel = (item: SubItem, idx: number): string => {
   return raw.toUpperCase().slice(0, 4);
 };
 
+const cleanSectionNumbering = (rawNum: string | null | undefined, fallbackIdx?: number): string => {
+  const cleaned = (rawNum || '').trim().replace(/\.$/, '').trim();
+  if (!cleaned) return fallbackIdx !== undefined ? `${fallbackIdx + 1}` : '';
+  // Strip redundant Roman prefix like "I.1", "II.3", "III.2" -> "1", "3", "2"
+  const romanCompound = cleaned.match(/^[IVXLCDM]+\.\s*(\d+)$/i);
+  if (romanCompound) return romanCompound[1];
+  return cleaned;
+};
+
 const formatSectionTitle = (sec: SectionItem): string => {
   const header = (sec.header || '').trim();
-  const num = (sec.numbering || '').trim().replace(/\.$/, '');
+  const num = cleanSectionNumbering(sec.numbering);
   if (num && !header.toLowerCase().startsWith(`${num.toLowerCase()}.`)) {
     return `${num}. ${header}`;
   }
@@ -278,17 +288,17 @@ const chunkItems = (
   if (!items.length) return [{ items: [], offset: 0 }];
 
   const budgets: Record<LayoutType, [number, number, number, number]> = {
-    cards: [4, 16, 34, 4],
-    numbered_steps: [6, 15, 48, 3],
+    cards: [4, 24, 36, 4],
+    numbered_steps: [6, 22, 38, 4],
     timeline: [5, 18, 28, 4],
-    comparison: [2, 16, 40, 5],
-    two_columns: [4, 14, 40, 5],
-    highlight: [2, 12, 42, 4],
-    bullets: [4, 11, 68, 5],
+    comparison: [2, 24, 42, 5],
+    two_columns: [4, 22, 42, 5],
+    highlight: [2, 16, 46, 5],
+    bullets: [4, 12, 68, 5],
     stats_kpi: [4, 16, 34, 4],
     chart: [4, 16, 34, 4],
     table: [4, 16, 34, 4],
-    auto: [4, 12, 52, 5],
+    auto: [4, 14, 52, 5],
   };
 
   let [maxItems, maxLines, cpl, maxDets] = budgets[layout] || [4, 12, 52, 5];
@@ -320,17 +330,19 @@ const chunkItems = (
   if (layout === 'cards' && expanded.length >= 4) {
     const hasHeavyCard = expanded.some(
       ({ item }) =>
-        estimateItemVisualLines(item, 34) >= 6 ||
+        estimateItemVisualLines(item, 36) >= 5 ||
         (Boolean(item.highlight?.trim()) && (item.details?.length || 0) >= 2)
     );
     if (hasHeavyCard) maxItems = 3;
   }
 
-  if (layout === 'numbered_steps') {
-    const avgLines =
-      expanded.reduce((s, { item }) => s + estimateItemVisualLines(item, 48), 0) /
-      Math.max(1, expanded.length);
-    if (avgLines >= 3.2) maxItems = 4;
+  if (layout === 'numbered_steps' && expanded.length >= 4) {
+    const hasHeavyStep = expanded.some(
+      ({ item }) =>
+        estimateItemVisualLines(item, 38) >= 5 ||
+        (Boolean(item.highlight?.trim()) && (item.details?.length || 0) >= 2)
+    );
+    if (hasHeavyStep) maxItems = 3;
   }
 
   const out: { items: SubItem[]; offset: number }[] = [];
@@ -356,6 +368,20 @@ const chunkItems = (
 
   if (curItems.length > 0) {
     out.push({ items: curItems, offset: curOffset });
+  }
+
+  // Anti-orphan rebalancing: avoid [3, 1] split on multi-card/column/step layouts -> rebalance to [2, 2]
+  if (
+    (layout === 'cards' || layout === 'two_columns' || layout === 'numbered_steps') &&
+    out.length >= 2 &&
+    out[out.length - 1].items.length === 1 &&
+    out[out.length - 2].items.length === 3
+  ) {
+    const prev = out[out.length - 2];
+    const last = out[out.length - 1];
+    const moved = prev.items.pop()!;
+    last.items.unshift(moved);
+    last.offset = Math.max(0, last.offset - 1);
   }
 
   return out.length ? out : [{ items: [], offset: 0 }];
@@ -385,8 +411,8 @@ const buildSlides = (plan: LessonPlan): SlideModel[] => {
       chapters: chapters.slice(0, 6).map((ch, i) => ({
         label: ch.chapter_number || `Phần ${i + 1}`,
         title: ch.title,
-        sections: ch.sections.slice(0, 5).map((s, sIdx) => ({
-          num: (s.numbering || `${sIdx + 1}`).trim().replace(/\.$/, ''),
+        sections: ch.sections.slice(0, 9).map((s, sIdx) => ({
+          num: cleanSectionNumbering(s.numbering, sIdx),
           title: (s.header || '').trim(),
         })),
       })),
@@ -420,7 +446,7 @@ const buildSlides = (plan: LessonPlan): SlideModel[] => {
           chunkIdx,
           chunkOffset: chunk.offset,
           chapterBadge: `${chLabel} • ${truncateWords(ch.title, 34)}`,
-          numbering: sec.numbering,
+          numbering: cleanSectionNumbering(sec.numbering),
           rawHeader: sec.header,
           title: chunks.length > 1 ? `${baseTitle} (${chunkIdx + 1}/${chunks.length})` : baseTitle,
           summary: chunkIdx === 0 ? sec.summary : null,
@@ -1001,6 +1027,31 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
     setCurrentIdx(Math.min(slides.length, safeIdx + 1));
   };
 
+  const splitSectionIntoSlides = (slide: SlideModel) => {
+    if (slide.kind !== 'content') return;
+    const ch = plan.chapters[slide.chIdx];
+    const orig = ch?.sections?.[slide.secIdx];
+    if (!orig || (orig.items?.length || 0) < 2) return;
+    const splitSections: SectionItem[] = orig.items.map((it, idx) => ({
+      numbering: `${slide.secIdx + idx + 1}`,
+      header: (it.title || `${orig.header} (${idx + 1})`).trim(),
+      layout: 'cards',
+      summary: orig.header,
+      speaker_notes: idx === 0 ? orig.speaker_notes : undefined,
+      items: [
+        {
+          ...it,
+          label: String(idx + 1).padStart(2, '0'),
+        },
+      ],
+    }));
+    mutateChapter(slide.chIdx, (c) => {
+      const secs = [...c.sections];
+      secs.splice(slide.secIdx, 1, ...splitSections);
+      return { ...c, sections: secs };
+    });
+  };
+
   const duplicateSlide = (slide: SlideModel) => {
     if (slide.kind !== 'content') return;
     const ch = plan.chapters[slide.chIdx];
@@ -1322,7 +1373,17 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                       editable={editable}
                       value={
                         customTexts.cover_stats ??
-                        `${slide.chapterCount} Chương • ${slide.sectionCount} Mục nội dung chính`
+                        (() => {
+                          const firstLbl = (plan.chapters[0]?.chapter_number || '').trim().toLowerCase();
+                          const unit = firstLbl.startsWith('mục')
+                            ? 'Mục lớn'
+                            : firstLbl.startsWith('phần')
+                            ? 'Phần'
+                            : firstLbl.startsWith('bài')
+                            ? 'Bài'
+                            : 'Chương';
+                          return `${slide.chapterCount} ${unit} • ${slide.sectionCount} Nội dung chính`;
+                        })()
                       }
                       onChange={(v) => setSlideCustomText(slide.id, 'cover_stats', v)}
                     />
@@ -1341,8 +1402,29 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
           const rows: typeof slide.chapters[] = isSingleRow
             ? [slide.chapters]
             : [slide.chapters.slice(0, cols), slide.chapters.slice(cols)];
-          const titlePt = isSingleRow ? (cols === 3 ? 18.5 : 21) : 16;
-          const secPt = isSingleRow ? (cols === 3 ? 14.5 : 16.5) : 13;
+          const tocCpl = cols === 1 ? 72 : cols === 2 ? 34 : 22;
+          const maxTocVisualLines = Math.max(
+            ...slide.chapters.map((c) =>
+              c.sections
+                .slice(0, isSingleRow ? 9 : 6)
+                .reduce((sum, s) => sum + Math.max(1, Math.ceil((s.title || '').length / tocCpl)), 0)
+            ),
+            1
+          );
+          const isDenseToc = isSingleRow ? maxTocVisualLines >= 7 : maxTocVisualLines >= 4;
+          const isVeryDenseToc = isSingleRow ? maxTocVisualLines >= 10 : maxTocVisualLines >= 6;
+          const titlePt = isSingleRow ? (isVeryDenseToc ? 17.5 : cols === 3 ? 18.5 : 20.5) : 16;
+          const secPt = isSingleRow
+            ? isVeryDenseToc
+              ? 11.8
+              : isDenseToc
+              ? 13.2
+              : cols === 3
+              ? 14.2
+              : 15.8
+            : isDenseToc
+            ? 11.2
+            : 12.8;
 
           return (
             <div
@@ -1470,15 +1552,15 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
 
                           <div
                             className="flex flex-col overflow-hidden min-h-0"
-                            style={{ gap: ptFixed(isSingleRow ? 10 : 6) }}
+                            style={{ gap: ptFixed(isVeryDenseToc ? 4 : isDenseToc ? 6 : isSingleRow ? 10 : 6) }}
                           >
-                            {ch.sections.map((sec, sIdx) => (
+                            {ch.sections.slice(0, isSingleRow ? 9 : 6).map((sec, sIdx) => (
                               <div
                                 key={sIdx}
                                 className="flex items-start leading-snug rounded-xl"
                                 style={{
-                                  gap: ptFixed(10),
-                                  padding: `${ptFixed(isSingleRow ? 7 : 4)} ${ptFixed(10)}`,
+                                  gap: ptFixed(8),
+                                  padding: `${ptFixed(isVeryDenseToc ? 3 : isDenseToc ? 4.5 : isSingleRow ? 7 : 4)} ${ptFixed(10)}`,
                                   backgroundColor: theme.is_dark
                                     ? 'rgba(255,255,255,0.04)'
                                     : theme.content_bg,
@@ -1489,8 +1571,8 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                   style={{
                                     backgroundColor: theme.badge_bg,
                                     color: theme.badge_text,
-                                    fontSize: ptFixed(Math.max(11, secPt - 2)),
-                                    minWidth: ptFixed(28),
+                                    fontSize: ptFixed(Math.max(10.5, secPt - 2)),
+                                    minWidth: ptFixed(34),
                                     padding: `${ptFixed(2)} ${ptFixed(6)}`,
                                   }}
                                 >
@@ -1630,7 +1712,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                         gap: ptFixed(10),
                       }}
                     >
-                      <span style={{ color: theme.accent }}>▸</span>
+                      <span style={{ color: theme.accent }}>•</span>
                       <span>{s}</span>
                     </div>
                   ))}
@@ -2070,7 +2152,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                         gap: ptFixed(7),
                                       }}
                                     >
-                                      <span style={{ color: theme.secondary, fontWeight: 700 }}>▸</span>
+                                      <span style={{ color: theme.secondary, fontWeight: 700 }}>•</span>
                                       <InlineEditableText
                                         editable={editable}
                                         multiline
@@ -2405,7 +2487,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                     gap: ptFixed(6),
                                   }}
                                 >
-                                  <span style={{ color: theme.secondary, fontWeight: 700 }}>▸</span>
+                                  <span style={{ color: theme.secondary, fontWeight: 700 }}>•</span>
                                   <InlineEditableText
                                     editable={editable}
                                     multiline
@@ -2443,14 +2525,16 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
 
               {/* CARDS LAYOUT */}
               {slide.layout === 'cards' && (() => {
+                const isHeroSingle = slide.items.length === 1;
+                const isTwoCards = slide.items.length === 2;
                 const isSingleRow = slide.items.length <= 3;
                 const cols = isSingleRow ? Math.max(1, slide.items.length) : 2;
                 const sizes = computeAdaptivePt(
                   slide.items,
-                  isSingleRow ? 20 : 17.5,
-                  isSingleRow ? 17 : 14,
-                  isSingleRow ? 220 : 160,
-                  isSingleRow ? 340 : 260
+                  isHeroSingle ? 25 : isTwoCards ? 21.5 : isSingleRow ? 20 : 17.5,
+                  isHeroSingle ? 21.5 : isTwoCards ? 18.5 : isSingleRow ? 17 : 14,
+                  isHeroSingle ? 320 : isSingleRow ? 240 : 160,
+                  isHeroSingle ? 480 : isSingleRow ? 360 : 260
                 );
                 const cardRows: SubItem[][] = isSingleRow
                   ? [slide.items]
@@ -2464,7 +2548,17 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                         .map((it) => it.highlight?.trim())
                         .filter((x): x is string => Boolean(x));
                       const maxHl = hlTexts.length ? Math.max(...hlTexts.map((t) => t.length)) : 0;
-                      const hlFontPt = maxHl > 62 ? 13.5 : 14.2;
+                      const hlFontPt = isHeroSingle
+                        ? maxHl > 80
+                          ? 16.5
+                          : 18
+                        : isTwoCards
+                        ? maxHl > 68
+                          ? 14.5
+                          : 15.5
+                        : maxHl > 62
+                        ? 13.5
+                        : 14.2;
 
                       return (
                         <div
@@ -2495,9 +2589,11 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                   gridTemplateRows: 'subgrid',
                                   backgroundColor: theme.card_bg,
                                   borderColor: theme.card_border,
-                                  borderTopWidth: ptFixed(5),
+                                  borderTopWidth: ptFixed(isHeroSingle ? 6 : 5),
                                   borderTopColor: acc,
-                                  padding: `${ptFixed(isSingleRow ? 16 : 11)} ${ptFixed(isSingleRow ? 20 : 18)}`,
+                                  padding: `${ptFixed(isHeroSingle ? 26 : isSingleRow ? 16 : 11)} ${ptFixed(
+                                    isHeroSingle ? 34 : isSingleRow ? 20 : 18
+                                  )}`,
                                 }}
                               >
                                 {editable && (
@@ -2517,9 +2613,9 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                 <div
                                   className="flex items-center border-b"
                                   style={{
-                                    gap: ptFixed(11),
-                                    paddingBottom: ptFixed(isSingleRow ? 11 : 7),
-                                    marginBottom: ptFixed(isSingleRow ? 12 : 8),
+                                    gap: ptFixed(isHeroSingle ? 14 : 11),
+                                    paddingBottom: ptFixed(isHeroSingle ? 16 : isSingleRow ? 11 : 7),
+                                    marginBottom: ptFixed(isHeroSingle ? 20 : isSingleRow ? 12 : 8),
                                     borderColor: theme.card_border,
                                   }}
                                 >
@@ -2527,9 +2623,11 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                     className="rounded-full font-extrabold text-white flex-shrink-0 text-center"
                                     style={{
                                       backgroundColor: acc,
-                                      fontSize: ptFixed(isSingleRow ? 13 : 11.5),
-                                      minWidth: ptFixed(isSingleRow ? 42 : 38),
-                                      padding: `${ptFixed(isSingleRow ? 4 : 3)} ${ptFixed(8)}`,
+                                      fontSize: ptFixed(isHeroSingle ? 15.5 : isSingleRow ? 13 : 11.5),
+                                      minWidth: ptFixed(isHeroSingle ? 50 : isSingleRow ? 42 : 38),
+                                      padding: `${ptFixed(isHeroSingle ? 5 : isSingleRow ? 4 : 3)} ${ptFixed(
+                                        isHeroSingle ? 12 : 8
+                                      )}`,
                                     }}
                                   >
                                     {normalizeBadgeLabel(item, localIdx)}
@@ -2557,7 +2655,10 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                 {/* ZONE 2: Body */}
                                 <div
                                   className="flex flex-col overflow-hidden min-h-0"
-                                  style={{ gap: ptFixed(isSingleRow ? 9 : 5) }}
+                                  style={{
+                                    gap: ptFixed(isHeroSingle ? 18 : isSingleRow ? 9 : 5),
+                                    justifyContent: isHeroSingle && item.details.length <= 4 ? 'center' : 'flex-start',
+                                  }}
                                 >
                                   {item.details.map((d, di) => (
                                     <div
@@ -2569,7 +2670,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                         gap: ptFixed(8),
                                       }}
                                     >
-                                      <span style={{ color: theme.secondary, fontWeight: 700 }}>▸</span>
+                                      <span style={{ color: theme.secondary, fontWeight: 700 }}>•</span>
                                       <InlineEditableText
                                         editable={editable}
                                         multiline
@@ -2663,28 +2764,290 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                 );
               })()}
 
-              {/* NUMBERED STEPS LAYOUT */}
+              {/* NUMBERED STEPS LAYOUT (Connected Horizontal Step Flow for 2-3 steps, Hero Card for 1, Symmetric Grid for 4-6) */}
               {slide.layout === 'numbered_steps' && (() => {
-                const oneCol = slide.items.length <= 4;
-                const sizes = computeAdaptivePt(slide.items, oneCol ? 20 : 18, oneCol ? 16.5 : 15);
+                const n = slide.items.length;
+                const isHeroStep = n <= 1;
+                const isFlowRow = n === 2 || n === 3;
+                const cols = isHeroStep ? 1 : isFlowRow ? n : n === 4 ? 2 : 3;
+                const accentCycle = [theme.primary, theme.secondary, theme.accent];
+
+                if (isFlowRow) {
+                  const sizes = computeAdaptivePt(
+                    slide.items,
+                    n === 2 ? 21 : 19,
+                    n === 2 ? 18 : 16,
+                    240,
+                    360
+                  );
+                  const rowHasHl = slide.items.some((it) => Boolean(it.highlight?.trim()));
+                  const hlPt = n === 2 ? 15 : 13.8;
+
+                  return (
+                    <div className="flex flex-col h-full" style={{ gap: ptFixed(14) }}>
+                      {/* Connected Stepper Rail: 01 ──▶ 02 ──▶ 03 */}
+                      <div
+                        className="relative grid flex-shrink-0 items-center"
+                        style={{
+                          gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))`,
+                          columnGap: ptFixed(20),
+                        }}
+                      >
+                        {/* Horizontal progress track */}
+                        <div
+                          className="absolute left-0 right-0"
+                          style={{
+                            top: '50%',
+                            height: ptFixed(3),
+                            background: `linear-gradient(90deg, ${theme.primary}, ${theme.secondary})`,
+                            opacity: 0.35,
+                            marginLeft: `${50 / n}%`,
+                            marginRight: `${50 / n}%`,
+                            transform: 'translateY(-50%)',
+                          }}
+                        />
+                        {/* Directional chevrons between nodes */}
+                        {Array.from({ length: n - 1 }).map((_, k) => (
+                          <div
+                            key={`arr-${k}`}
+                            className="absolute z-10 flex items-center justify-center rounded-full shadow-xs"
+                            style={{
+                              left: `${((k + 1) * 100) / n}%`,
+                              top: '50%',
+                              transform: 'translate(-50%, -50%)',
+                              width: ptFixed(24),
+                              height: ptFixed(24),
+                              backgroundColor: theme.card_bg,
+                              border: `1.5px solid ${theme.card_border}`,
+                              color: theme.secondary,
+                              fontSize: ptFixed(13),
+                              fontWeight: 900,
+                            }}
+                          >
+                            →
+                          </div>
+                        ))}
+                        {slide.items.map((item, idx) => {
+                          const acc = accentCycle[idx % accentCycle.length];
+                          return (
+                            <div key={idx} className="relative z-10 flex justify-center">
+                              <div
+                                className="rounded-full flex items-center justify-center font-extrabold text-white shadow-md"
+                                style={{
+                                  backgroundColor: acc,
+                                  width: ptFixed(44),
+                                  height: ptFixed(44),
+                                  fontSize: ptFixed(16),
+                                  boxShadow: `0 0 0 ${ptFixed(4)} ${theme.is_dark ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.92)'}`,
+                                }}
+                              >
+                                {normalizeBadgeLabel(item, idx)}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Equal-Height Symmetric Step Cards (Subgrid locked) */}
+                      <div
+                        className="grid flex-1 min-h-0"
+                        style={{
+                          gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))`,
+                          gridTemplateRows: rowHasHl ? 'auto 1fr auto' : 'auto 1fr',
+                          columnGap: ptFixed(20),
+                          rowGap: 0,
+                        }}
+                      >
+                        {slide.items.map((item, idx) => {
+                          const globalItemIdx = slide.chunkOffset + idx;
+                          const a = animClass(idx + 1);
+                          const acc = accentCycle[idx % accentCycle.length];
+                          return (
+                            <div
+                              key={idx}
+                              className={`relative group/step rounded-2xl border overflow-hidden shadow-xs ${a.className}`}
+                              style={{
+                                ...a.style,
+                                gridRow: rowHasHl ? '1 / span 3' : '1 / span 2',
+                                display: 'grid',
+                                gridTemplateRows: 'subgrid',
+                                backgroundColor: theme.card_bg,
+                                borderColor: theme.card_border,
+                                borderTopWidth: ptFixed(5),
+                                borderTopColor: acc,
+                                padding: `${ptFixed(16)} ${ptFixed(20)}`,
+                              }}
+                            >
+                              {editable && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    deleteSubItem(slide.chIdx, slide.secIdx, globalItemIdx);
+                                  }}
+                                  title="Xóa bước này"
+                                  className="opacity-0 group-hover/step:opacity-100 absolute top-2 right-2 z-20 w-5 h-5 rounded-full bg-red-500 hover:bg-red-600 text-white shadow flex items-center justify-center transition-opacity"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              )}
+                              {/* ZONE 1: Stage Title */}
+                              <div
+                                className="font-extrabold leading-snug border-b"
+                                style={{
+                                  color: textColorOverride || theme.text_primary,
+                                  fontSize: pt(sizes.titlePt),
+                                  paddingBottom: ptFixed(10),
+                                  marginBottom: ptFixed(12),
+                                  borderColor: theme.card_border,
+                                }}
+                              >
+                                <InlineEditableText
+                                  editable={editable}
+                                  value={item.title}
+                                  onChange={(v) =>
+                                    mutateSubItem(slide.chIdx, slide.secIdx, globalItemIdx, (it) => ({
+                                      ...it,
+                                      title: v,
+                                    }))
+                                  }
+                                />
+                              </div>
+                              {/* ZONE 2: Vertical Round-Dot Bullets */}
+                              <div
+                                className="flex flex-col overflow-hidden min-h-0"
+                                style={{ gap: ptFixed(10) }}
+                              >
+                                {item.details.map((d, di) => (
+                                  <div
+                                    key={di}
+                                    className="group/det flex items-start leading-snug"
+                                    style={{
+                                      color: textColorOverride || theme.text_secondary,
+                                      fontSize: pt(sizes.detailPt),
+                                      gap: ptFixed(8),
+                                    }}
+                                  >
+                                    <span style={{ color: acc, fontWeight: 700 }}>•</span>
+                                    <InlineEditableText
+                                      editable={editable}
+                                      multiline
+                                      className="flex-1"
+                                      value={d.replace(/^[•\-*\s]+/, '')}
+                                      onChange={(v) =>
+                                        mutateSubItem(slide.chIdx, slide.secIdx, globalItemIdx, (it) => {
+                                          const dets = [...it.details];
+                                          dets[di] = v;
+                                          return { ...it, details: dets };
+                                        })
+                                      }
+                                    />
+                                    {editable && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          deleteSubItemDetail(slide.chIdx, slide.secIdx, globalItemIdx, di);
+                                        }}
+                                        title="Xóa dòng này"
+                                        className="opacity-0 group-hover/det:opacity-100 text-red-400 hover:text-red-600 p-0.5 flex-shrink-0 transition-opacity"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                  </div>
+                                ))}
+                                {editable && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      mutateSubItem(slide.chIdx, slide.secIdx, globalItemIdx, (it) => ({
+                                        ...it,
+                                        details: [...it.details, 'Ý mới...'],
+                                      }));
+                                    }}
+                                    className="opacity-0 group-hover/step:opacity-100 self-start text-[11px] font-bold text-blue-600 hover:underline transition-opacity mt-1"
+                                  >
+                                    + Thêm dòng
+                                  </button>
+                                )}
+                              </div>
+                              {/* ZONE 3: Bottom-aligned Highlight Callout */}
+                              {rowHasHl && (
+                                <div className="flex flex-col" style={{ paddingTop: ptFixed(12) }}>
+                                  {item.highlight?.trim() ? (
+                                    <div
+                                      className="rounded-xl border font-bold leading-snug flex items-center flex-1"
+                                      style={{
+                                        backgroundColor: theme.is_dark ? theme.content_bg : theme.badge_bg,
+                                        borderColor: theme.is_dark ? theme.accent : theme.card_border,
+                                        color: theme.is_dark ? theme.accent : theme.primary,
+                                        fontSize: pt(hlPt),
+                                        padding: `${ptFixed(8)} ${ptFixed(12)}`,
+                                      }}
+                                    >
+                                      <span>
+                                        ★{' '}
+                                        <InlineEditableText
+                                          editable={editable}
+                                          multiline
+                                          value={item.highlight}
+                                          onChange={(v) =>
+                                            mutateSubItem(slide.chIdx, slide.secIdx, globalItemIdx, (it) => ({
+                                              ...it,
+                                              highlight: v || null,
+                                            }))
+                                          }
+                                        />
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <div className="flex-1" />
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                }
+
+                // Hero Single Step (n === 1) or Symmetric Process Grid (n === 4..6)
+                const sizes = computeAdaptivePt(
+                  slide.items,
+                  isHeroStep ? 25 : n === 4 ? 17.5 : 15.5,
+                  isHeroStep ? 21 : n === 4 ? 14.5 : 13.5,
+                  isHeroStep ? 340 : 180,
+                  isHeroStep ? 520 : 280
+                );
+                const hlPt = isHeroStep ? 17.5 : 12.5;
                 return (
                   <div
-                    className={`grid h-full ${oneCol ? 'grid-cols-1' : 'grid-cols-2'}`}
-                    style={{ gap: ptFixed(14) }}
+                    className="grid h-full"
+                    style={{
+                      gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                      gap: ptFixed(isHeroStep ? 18 : 14),
+                    }}
                   >
                     {slide.items.map((item, idx) => {
                       const globalItemIdx = slide.chunkOffset + idx;
                       const a = animClass(idx + 1);
+                      const acc = accentCycle[idx % accentCycle.length];
                       return (
                         <div
                           key={idx}
-                          className={`relative group/step rounded-2xl border flex items-center overflow-hidden ${a.className}`}
+                          className={`relative group/step rounded-2xl border flex flex-col overflow-hidden shadow-xs ${a.className}`}
                           style={{
                             ...a.style,
                             backgroundColor: theme.card_bg,
                             borderColor: theme.card_border,
-                            padding: `${ptFixed(12)} ${ptFixed(20)}`,
-                            gap: ptFixed(16),
+                            borderTopWidth: ptFixed(isHeroStep ? 6 : 5),
+                            borderTopColor: acc,
+                            padding: `${ptFixed(isHeroStep ? 26 : 13)} ${ptFixed(isHeroStep ? 34 : 18)}`,
+                            gap: ptFixed(isHeroStep ? 18 : 8),
                           }}
                         >
                           {editable && (
@@ -2701,19 +3064,26 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                             </button>
                           )}
                           <div
-                            className="rounded-xl flex items-center justify-center font-extrabold text-white flex-shrink-0"
+                            className="flex items-center border-b"
                             style={{
-                              backgroundColor: idx % 2 === 0 ? theme.primary : theme.secondary,
-                              width: ptFixed(oneCol ? 52 : 46),
-                              height: ptFixed(oneCol ? 42 : 38),
-                              fontSize: ptFixed(oneCol ? 17 : 15.5),
+                              gap: ptFixed(isHeroStep ? 14 : 10),
+                              paddingBottom: ptFixed(isHeroStep ? 14 : 7),
+                              borderColor: theme.card_border,
                             }}
                           >
-                            {normalizeBadgeLabel(item, idx)}
-                          </div>
-                          <div className="min-w-0 flex-1">
+                            <span
+                              className="rounded-full flex items-center justify-center font-extrabold text-white flex-shrink-0"
+                              style={{
+                                backgroundColor: acc,
+                                width: ptFixed(isHeroStep ? 46 : 32),
+                                height: ptFixed(isHeroStep ? 46 : 32),
+                                fontSize: ptFixed(isHeroStep ? 16 : 12.5),
+                              }}
+                            >
+                              {normalizeBadgeLabel(item, idx)}
+                            </span>
                             <div
-                              className="font-bold leading-snug"
+                              className="font-bold leading-snug flex-1 min-w-0"
                               style={{
                                 color: textColorOverride || theme.text_primary,
                                 fontSize: pt(sizes.titlePt),
@@ -2730,28 +3100,94 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                 }
                               />
                             </div>
-                            {item.details.length > 0 && (
+                          </div>
+                          <div
+                            className="flex flex-col flex-1 overflow-hidden min-h-0"
+                            style={{
+                              gap: ptFixed(isHeroStep ? 14 : 5),
+                              justifyContent: isHeroStep && item.details.length <= 4 ? 'center' : 'flex-start',
+                            }}
+                          >
+                            {item.details.map((d, di) => (
                               <div
-                                className="leading-snug"
+                                key={di}
+                                className="group/det flex items-start leading-snug"
                                 style={{
                                   color: textColorOverride || theme.text_secondary,
                                   fontSize: pt(sizes.detailPt),
-                                  marginTop: ptFixed(3),
+                                  gap: ptFixed(8),
                                 }}
                               >
+                                <span style={{ color: acc, fontWeight: 700 }}>•</span>
                                 <InlineEditableText
                                   editable={editable}
-                                  value={item.details.join(' • ')}
+                                  multiline
+                                  className="flex-1"
+                                  value={d.replace(/^[•\-*\s]+/, '')}
                                   onChange={(v) =>
-                                    mutateSubItem(slide.chIdx, slide.secIdx, globalItemIdx, (it) => ({
-                                      ...it,
-                                      details: v.split('•').map((s) => s.trim()).filter(Boolean),
-                                    }))
+                                    mutateSubItem(slide.chIdx, slide.secIdx, globalItemIdx, (it) => {
+                                      const dets = [...it.details];
+                                      dets[di] = v;
+                                      return { ...it, details: dets };
+                                    })
                                   }
                                 />
+                                {editable && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      deleteSubItemDetail(slide.chIdx, slide.secIdx, globalItemIdx, di);
+                                    }}
+                                    title="Xóa dòng này"
+                                    className="opacity-0 group-hover/det:opacity-100 text-red-400 hover:text-red-600 p-0.5 flex-shrink-0 transition-opacity"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
                               </div>
+                            ))}
+                            {editable && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  mutateSubItem(slide.chIdx, slide.secIdx, globalItemIdx, (it) => ({
+                                    ...it,
+                                    details: [...it.details, 'Ý mới...'],
+                                  }));
+                                }}
+                                className="opacity-0 group-hover/step:opacity-100 self-start text-[11px] font-bold text-blue-600 hover:underline transition-opacity"
+                              >
+                                + Thêm dòng
+                              </button>
                             )}
                           </div>
+                          {item.highlight?.trim() && (
+                            <div
+                              className="rounded-xl border font-bold leading-snug"
+                              style={{
+                                backgroundColor: theme.is_dark ? theme.content_bg : theme.badge_bg,
+                                borderColor: theme.is_dark ? theme.accent : theme.card_border,
+                                color: theme.is_dark ? theme.accent : theme.primary,
+                                fontSize: pt(hlPt),
+                                padding: `${ptFixed(isHeroStep ? 10 : 5)} ${ptFixed(isHeroStep ? 16 : 10)}`,
+                              }}
+                            >
+                              ★{' '}
+                              <InlineEditableText
+                                editable={editable}
+                                multiline
+                                value={item.highlight}
+                                onChange={(v) =>
+                                  mutateSubItem(slide.chIdx, slide.secIdx, globalItemIdx, (it) => ({
+                                    ...it,
+                                    highlight: v || null,
+                                  }))
+                                }
+                              />
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -2762,13 +3198,21 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
               {/* COMPARISON LAYOUT */}
               {slide.layout === 'comparison' && (() => {
                 const pair = slide.items.slice(0, 2);
-                const sizes = computeAdaptivePt(pair, 20, 17.5, 220, 340);
+                const isSingleCmp = pair.length <= 1;
+                const sizes = computeAdaptivePt(
+                  pair,
+                  isSingleCmp ? 24 : 20,
+                  isSingleCmp ? 21 : 17.5,
+                  isSingleCmp ? 320 : 240,
+                  isSingleCmp ? 480 : 360
+                );
                 const rowHasHl = pair.some((it) => Boolean(it.highlight?.trim()));
+                const cmpHlPt = isSingleCmp ? 17.5 : 14.5;
                 return (
                   <div
                     className="grid h-full"
                     style={{
-                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                      gridTemplateColumns: `repeat(${Math.max(1, pair.length)}, minmax(0, 1fr))`,
                       gridTemplateRows: rowHasHl ? 'auto 1fr auto' : 'auto 1fr',
                       columnGap: ptFixed(24),
                       rowGap: 0,
@@ -2809,12 +3253,15 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                             style={{
                               backgroundColor: hColor,
                               fontSize: pt(sizes.titlePt),
-                              padding: `${ptFixed(14)} ${ptFixed(22)}`,
+                              padding: `${ptFixed(isSingleCmp ? 18 : 14)} ${ptFixed(isSingleCmp ? 30 : 22)}`,
+                              gap: ptFixed(10),
                             }}
                           >
-                            {normalizeBadgeLabel(item, idx)} •{' '}
+                            <span className="flex-shrink-0">{normalizeBadgeLabel(item, idx)}</span>
+                            <span className="opacity-75 flex-shrink-0">•</span>
                             <InlineEditableText
                               editable={editable}
+                              className="flex-1"
                               value={item.title}
                               onChange={(v) =>
                                 mutateSubItem(slide.chIdx, slide.secIdx, globalItemIdx, (it) => ({
@@ -2827,8 +3274,11 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                           <div
                             className="flex flex-col overflow-hidden min-h-0"
                             style={{
-                              padding: `${ptFixed(20)} ${ptFixed(24)} ${rowHasHl ? ptFixed(8) : ptFixed(20)}`,
-                              gap: ptFixed(12),
+                              padding: `${ptFixed(isSingleCmp ? 26 : 20)} ${ptFixed(isSingleCmp ? 32 : 24)} ${
+                                rowHasHl ? ptFixed(10) : ptFixed(22)
+                              }`,
+                              gap: ptFixed(isSingleCmp ? 18 : 12),
+                              justifyContent: isSingleCmp && item.details.length <= 4 ? 'center' : 'flex-start',
                             }}
                           >
                             {(item.details.length ? item.details : [item.title]).map((d, di) => (
@@ -2838,10 +3288,10 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                 style={{
                                   color: textColorOverride || theme.text_primary,
                                   fontSize: pt(sizes.detailPt),
-                                  gap: ptFixed(10),
+                                  gap: ptFixed(12),
                                 }}
                               >
-                                <span style={{ color: hColor, fontSize: pt(sizes.detailPt - 2) }}>●</span>
+                                <span style={{ color: hColor, fontSize: pt(sizes.detailPt - 2) }}>•</span>
                                 <InlineEditableText
                                   editable={editable}
                                   multiline
@@ -2861,7 +3311,11 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                           {rowHasHl && (
                             <div
                               className="flex flex-col"
-                              style={{ padding: `${ptFixed(8)} ${ptFixed(22)} ${ptFixed(18)}` }}
+                              style={{
+                                padding: `${ptFixed(8)} ${ptFixed(isSingleCmp ? 30 : 22)} ${ptFixed(
+                                  isSingleCmp ? 22 : 18
+                                )}`,
+                              }}
                             >
                               {item.highlight?.trim() ? (
                                 <div
@@ -2872,8 +3326,8 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                       : theme.badge_bg,
                                     borderColor: theme.is_dark ? theme.accent : theme.card_border,
                                     color: theme.is_dark ? theme.accent : theme.primary,
-                                    fontSize: pt(14.5),
-                                    padding: `${ptFixed(9)} ${ptFixed(13)}`,
+                                    fontSize: pt(cmpHlPt),
+                                    padding: `${ptFixed(isSingleCmp ? 12 : 9)} ${ptFixed(isSingleCmp ? 18 : 13)}`,
                                   }}
                                 >
                                   <span>
@@ -2912,24 +3366,26 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                 ];
                 const nonEmpty = columns.filter((c) => c.length > 0);
                 const bothSingle = nonEmpty.every((c) => c.length === 1);
+                const isHeroSingleCol = nonEmpty.length === 1 && bothSingle;
                 const maxColItems = Math.max(...nonEmpty.map((c) => c.length), 1);
 
                 const sizes = computeAdaptivePt(
                   slide.items,
-                  bothSingle ? 21.5 : maxColItems === 2 ? 18.5 : 16,
-                  bothSingle ? 18 : maxColItems === 2 ? 15.5 : 13.8,
-                  240,
-                  380,
+                  isHeroSingleCol ? 25 : bothSingle ? 21.5 : maxColItems === 2 ? 18.5 : 16,
+                  isHeroSingleCol ? 21.5 : bothSingle ? 18 : maxColItems === 2 ? 15.5 : 13.8,
+                  isHeroSingleCol ? 320 : 240,
+                  isHeroSingleCol ? 480 : 380,
                   bothSingle
                 );
 
                 if (bothSingle) {
                   const rowHasHl = nonEmpty.some((c) => Boolean(c[0].it.highlight?.trim()));
+                  const colHlPt = isHeroSingleCol ? 17.5 : 14.5;
                   return (
                     <div
                       className="grid h-full"
                       style={{
-                        gridTemplateColumns: `repeat(${nonEmpty.length}, minmax(0, 1fr))`,
+                        gridTemplateColumns: `repeat(${Math.max(1, nonEmpty.length)}, minmax(0, 1fr))`,
                         gridTemplateRows: rowHasHl ? 'auto 1fr auto' : 'auto 1fr',
                         columnGap: ptFixed(22),
                         rowGap: 0,
@@ -2951,11 +3407,13 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                               gridTemplateRows: 'subgrid',
                               backgroundColor: theme.card_bg,
                               borderColor: theme.card_border,
-                              borderLeftWidth: ptFixed(6),
-                              borderLeftColor: colAccent,
-                              padding: `${ptFixed(20)} ${ptFixed(26)}`,
+                              padding: `${ptFixed(isHeroSingleCol ? 26 : 20)} ${ptFixed(isHeroSingleCol ? 34 : 26)} ${ptFixed(isHeroSingleCol ? 26 : 20)} ${ptFixed(isHeroSingleCol ? 38 : 30)}`,
                             }}
                           >
+                            <div
+                              className="pointer-events-none absolute left-0 top-0 bottom-0"
+                              style={{ width: ptFixed(5), backgroundColor: colAccent }}
+                            />
                             {editable && (
                               <button
                                 type="button"
@@ -2972,9 +3430,9 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                             <div
                               className="flex items-center border-b"
                               style={{
-                                gap: ptFixed(12),
-                                paddingBottom: ptFixed(12),
-                                marginBottom: ptFixed(14),
+                                gap: ptFixed(isHeroSingleCol ? 14 : 12),
+                                paddingBottom: ptFixed(isHeroSingleCol ? 16 : 12),
+                                marginBottom: ptFixed(isHeroSingleCol ? 20 : 14),
                                 borderColor: theme.card_border,
                               }}
                             >
@@ -2982,9 +3440,9 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                 className="rounded-full font-extrabold text-white flex-shrink-0 text-center"
                                 style={{
                                   backgroundColor: colAccent,
-                                  fontSize: ptFixed(13.5),
-                                  minWidth: ptFixed(44),
-                                  padding: `${ptFixed(4)} ${ptFixed(9)}`,
+                                  fontSize: ptFixed(isHeroSingleCol ? 15.5 : 13.5),
+                                  minWidth: ptFixed(isHeroSingleCol ? 50 : 44),
+                                  padding: `${ptFixed(isHeroSingleCol ? 5 : 4)} ${ptFixed(isHeroSingleCol ? 12 : 9)}`,
                                 }}
                               >
                                 {normalizeBadgeLabel(item, cIdx)}
@@ -3011,7 +3469,10 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
 
                             <div
                               className="flex flex-col overflow-hidden min-h-0"
-                              style={{ gap: ptFixed(11) }}
+                              style={{
+                                gap: ptFixed(isHeroSingleCol ? 18 : 11),
+                                justifyContent: isHeroSingleCol && item.details.length <= 4 ? 'center' : 'flex-start',
+                              }}
                             >
                               {item.details.map((d, di) => (
                                 <div
@@ -3023,7 +3484,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                     gap: ptFixed(10),
                                   }}
                                 >
-                                  <span style={{ color: theme.secondary, fontWeight: 700 }}>▸</span>
+                                  <span style={{ color: theme.secondary, fontWeight: 700 }}>•</span>
                                   <InlineEditableText
                                     editable={editable}
                                     multiline
@@ -3080,8 +3541,8 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                         : theme.badge_bg,
                                       borderColor: theme.is_dark ? theme.accent : theme.card_border,
                                       color: theme.is_dark ? theme.accent : theme.primary,
-                                      fontSize: pt(14.5),
-                                      padding: `${ptFixed(9)} ${ptFixed(13)}`,
+                                      fontSize: pt(colHlPt),
+                                      padding: `${ptFixed(isHeroSingleCol ? 12 : 9)} ${ptFixed(isHeroSingleCol ? 18 : 13)}`,
                                     }}
                                   >
                                     <span>
@@ -3112,7 +3573,10 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                 }
 
                 return (
-                  <div className="grid grid-cols-2 h-full" style={{ gap: ptFixed(22) }}>
+                  <div
+                    className={`grid h-full ${nonEmpty.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}
+                    style={{ gap: ptFixed(22) }}
+                  >
                     {nonEmpty.map((col, cIdx) => {
                       const a = animClass(cIdx + 1);
                       const colAccent = cIdx === 0 ? theme.primary : theme.secondary;
@@ -3120,16 +3584,18 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                       return (
                         <div
                           key={cIdx}
-                          className={`rounded-2xl border flex flex-col overflow-hidden ${a.className}`}
+                          className={`relative rounded-2xl border flex flex-col overflow-hidden ${a.className}`}
                           style={{
                             ...a.style,
                             backgroundColor: theme.card_bg,
                             borderColor: theme.card_border,
-                            borderLeftWidth: ptFixed(6),
-                            borderLeftColor: colAccent,
-                            padding: `${ptFixed(20)} ${ptFixed(26)}`,
+                            padding: `${ptFixed(20)} ${ptFixed(26)} ${ptFixed(20)} ${ptFixed(30)}`,
                           }}
                         >
+                          <div
+                            className="pointer-events-none absolute left-0 top-0 bottom-0"
+                            style={{ width: ptFixed(5), backgroundColor: colAccent }}
+                          />
                           <div
                             className="flex flex-col flex-1 overflow-hidden"
                             style={{ gap: ptFixed(14) }}
@@ -3178,7 +3644,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                       paddingLeft: ptFixed(4),
                                     }}
                                   >
-                                    <span style={{ color: theme.secondary, fontWeight: 700 }}>▸</span>
+                                    <span style={{ color: theme.secondary, fontWeight: 700 }}>•</span>
                                     <InlineEditableText
                                       editable={editable}
                                       multiline
@@ -3230,7 +3696,14 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
               {/* HIGHLIGHT LAYOUT */}
               {slide.layout === 'highlight' && (() => {
                 const pair = slide.items.slice(0, 2);
-                const sizes = computeAdaptivePt(pair, 20, 16.5);
+                const isSingleHl = pair.length <= 1;
+                const sizes = computeAdaptivePt(
+                  pair,
+                  isSingleHl ? 24 : 20,
+                  isSingleHl ? 20.5 : 16.5,
+                  isSingleHl ? 300 : 230,
+                  isSingleHl ? 460 : 380
+                );
                 const spotlight =
                   slide.items.find((i) => i.highlight)?.highlight ||
                   slide.summary ||
@@ -3337,7 +3810,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                     gap: ptFixed(9),
                                   }}
                                 >
-                                  <span style={{ color: theme.secondary, fontWeight: 700 }}>▸</span>
+                                  <span style={{ color: theme.secondary, fontWeight: 700 }}>•</span>
                                   <InlineEditableText
                                     editable={editable}
                                     multiline
@@ -3446,7 +3919,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                 paddingLeft: ptFixed(14),
                               }}
                             >
-                              <span style={{ color: theme.secondary, fontWeight: 700 }}>▸</span>
+                              <span style={{ color: theme.secondary, fontWeight: 700 }}>•</span>
                               <InlineEditableText
                                 editable={editable}
                                 multiline
@@ -4008,7 +4481,21 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
               )}
             </div>
 
-            <div className="flex items-center space-x-1 flex-shrink-0">
+            <div className="flex items-center space-x-1.5 flex-shrink-0">
+              {editMode &&
+                currentSlide.kind === 'content' &&
+                !['chart', 'table', 'stats_kpi'].includes(currentSlide.layout) &&
+                (plan.chapters[currentSlide.chIdx]?.sections[currentSlide.secIdx]?.items?.length || 0) >= 2 && (
+                  <button
+                    type="button"
+                    onClick={() => splitSectionIntoSlides(currentSlide)}
+                    title="Tách từng ý nhỏ trong mục này thành các slide riêng biệt (VD: II.1, II.2, II.3)"
+                    className="inline-flex items-center space-x-1 px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 font-bold text-[11px] transition-colors mr-1"
+                  >
+                    <Layers className="w-3 h-3" />
+                    <span>Tách mỗi ý 1 slide</span>
+                  </button>
+                )}
               <button
                 type="button"
                 onClick={goPrev}

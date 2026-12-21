@@ -1,13 +1,12 @@
-from io import BytesIO
 import logging
 import re
-from typing import List, Literal
+import time
+from typing import List, Literal, Optional
 import unicodedata
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from PIL import Image
 
 from core.config import settings
 from models.schemas import LessonPlan, OptimizeLayoutRequest, PresentationMode
@@ -15,9 +14,10 @@ from services.ai_service import (
     get_sample_lesson_plan,
     get_sample_research_plan,
     optimize_lesson_plan_layout,
-    parse_lesson_plan_images,
+    parse_lesson_plan_inputs,
 )
 from services.doc_service import generate_ppt, generate_word
+from services.input_extractor import extract_documents
 from services.themes import THEMES, list_themes, render_slide_background
 
 logging.basicConfig(level=logging.INFO)
@@ -108,39 +108,41 @@ async def scan_lesson_plan(
     files: List[UploadFile] = File(...),
     expand_abbreviations: bool = Form(True),
     mode: PresentationMode = Form("lesson_plan"),
+    page_range: Optional[str] = Form(None),
 ):
     """
-    Step 1: Scans ordered uploaded image(s) using Gemini Vision AI.
-    - mode='lesson_plan': Faithful handwritten notes digitization.
-    - mode='research_deck': Synthesizes long book chapters into a research presentation with
+    Step 1: Scans uploaded document(s) — Images (PNG/JPG/WEBP), PDF (.pdf), or Word (.docx).
+    - mode='lesson_plan': Faithful lesson plan / notes digitization.
+    - mode='research_deck': Synthesizes long books/PDFs/Word docs into a research presentation with
       charts, tables, KPIs, timelines, speaker notes, and data-gap template slides.
+    - page_range: Optional 1-indexed PDF page selector (e.g. '1-20', '3, 5-12').
     """
     if not files:
-        raise HTTPException(status_code=400, detail="Vui lòng tải lên ít nhất 1 ảnh tài liệu.")
+        raise HTTPException(status_code=400, detail="Vui lòng tải lên ít nhất 1 file (Ảnh, PDF hoặc Word .docx).")
 
-    valid_images = []
+    raw_items = []
     for file in files:
-        try:
-            contents = await file.read()
-            img = Image.open(BytesIO(contents))
-            img.load()
-            valid_images.append(img)
-        except Exception as e:
-            logger.error(f"Failed to read image {file.filename}: {e}")
-            raise HTTPException(status_code=400, detail=f"File ảnh không hợp lệ: {file.filename}")
+        contents = await file.read()
+        raw_items.append((file.filename or "upload.png", contents))
 
     try:
-        lesson_plan: LessonPlan = parse_lesson_plan_images(
-            valid_images,
+        t0 = time.monotonic()
+        extracted = extract_documents(raw_items, page_range=page_range)
+        t_extract = time.monotonic() - t0
+        logger.info(f"Extracted inputs for /api/scan [{mode}] in {t_extract:.2f}s: {extracted.source_summary}")
+        lesson_plan: LessonPlan = parse_lesson_plan_inputs(
+            images=extracted.images,
+            text_blocks=extracted.text_blocks,
             expand_abbreviations=expand_abbreviations,
             mode=mode,
         )
+        logger.info(f"Completed /api/scan [{mode}] total={time.monotonic() - t0:.2f}s")
         return lesson_plan
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.error(f"Scanning error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Không thể đọc thông tin từ ảnh: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Không thể đọc thông tin từ tài liệu: {str(e)}")
 
 
 @app.post("/api/optimize-layout", response_model=LessonPlan)
@@ -194,25 +196,22 @@ async def convert_lesson_plan(
     theme_id: str = Form("academic_navy"),
     expand_abbreviations: bool = Form(True),
     mode: PresentationMode = Form("lesson_plan"),
+    page_range: Optional[str] = Form(None),
 ):
-    """Direct conversion endpoint from images to formatted docx/pptx."""
+    """Direct conversion endpoint from Images, PDF, or Word (.docx) to formatted pptx/docx."""
     if not files:
-        raise HTTPException(status_code=400, detail="No image files provided.")
+        raise HTTPException(status_code=400, detail="No files provided.")
 
-    valid_images = []
+    raw_items = []
     for file in files:
-        try:
-            contents = await file.read()
-            img = Image.open(BytesIO(contents))
-            img.load()
-            valid_images.append(img)
-        except Exception as e:
-            logger.error(f"Failed to read image {file.filename}: {e}")
-            raise HTTPException(status_code=400, detail=f"Invalid image file: {file.filename}")
+        contents = await file.read()
+        raw_items.append((file.filename or "upload.png", contents))
 
     try:
-        lesson_plan: LessonPlan = parse_lesson_plan_images(
-            valid_images,
+        extracted = extract_documents(raw_items, page_range=page_range)
+        lesson_plan: LessonPlan = parse_lesson_plan_inputs(
+            images=extracted.images,
+            text_blocks=extracted.text_blocks,
             expand_abbreviations=expand_abbreviations,
             mode=mode,
         )

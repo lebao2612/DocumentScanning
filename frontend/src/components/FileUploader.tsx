@@ -1,6 +1,6 @@
 import React, { useCallback } from 'react';
 import { useDropzone } from 'react-dropzone';
-import { UploadCloud, X, ChevronLeft, ChevronRight } from 'lucide-react';
+import { UploadCloud, X, ChevronLeft, ChevronRight, FileText, FileType2 } from 'lucide-react';
 import { PresentationMode, UploadFileWithPreview } from '../types';
 
 interface FileUploaderProps {
@@ -10,6 +10,25 @@ interface FileUploaderProps {
   mode?: PresentationMode;
 }
 
+const getFileKind = (file: File): 'pdf' | 'docx' | 'text' | 'image' => {
+  const lower = (file.name || '').toLowerCase();
+  if (lower.endsWith('.pdf') || file.type === 'application/pdf') return 'pdf';
+  if (
+    lower.endsWith('.docx') ||
+    file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  ) {
+    return 'docx';
+  }
+  if (lower.endsWith('.txt') || lower.endsWith('.md')) return 'text';
+  return 'image';
+};
+
+const formatFileSize = (bytes: number): string => {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+
 export const FileUploader: React.FC<FileUploaderProps> = ({
   files,
   onFilesChange,
@@ -18,12 +37,13 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
 }) => {
   const onDrop = useCallback(
     (acceptedFiles: File[]) => {
-      const newFiles: UploadFileWithPreview[] = acceptedFiles.map((file) =>
-        Object.assign(file, {
-          preview: URL.createObjectURL(file),
+      const newFiles: UploadFileWithPreview[] = acceptedFiles.map((file) => {
+        const kind = getFileKind(file);
+        return Object.assign(file, {
+          preview: kind === 'image' ? URL.createObjectURL(file) : undefined,
           id: `${file.name}-${Date.now()}-${Math.random()}`,
-        })
-      );
+        });
+      });
       onFilesChange([...files, ...newFiles]);
     },
     [files, onFilesChange]
@@ -46,6 +66,9 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
     onDrop,
     accept: {
       'image/*': ['.jpeg', '.jpg', '.png', '.webp', '.heic'],
+      'application/pdf': ['.pdf'],
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
+      'text/plain': ['.txt', '.md'],
     },
     disabled,
     multiple: true,
@@ -75,15 +98,14 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
           <div>
             <p className="text-sm sm:text-base font-bold text-slate-800">
               {isDragActive
-                ? mode === 'research_deck'
-                  ? 'Thả các trang sách / tài liệu vào đây...'
-                  : 'Thả các trang ảnh giáo án vào đây...'
+                ? 'Thả tài liệu (Ảnh, PDF hoặc Word .docx) vào đây...'
                 : mode === 'research_deck'
-                ? 'Kéo & thả ảnh các trang sách / tài liệu, hoặc bấm để chọn nhiều trang'
-                : 'Kéo & thả ảnh giáo án viết tay, hoặc bấm để chọn nhiều trang'}
+                ? 'Kéo & thả file PDF, Word (.docx) hoặc ảnh trang sách vào đây'
+                : 'Kéo & thả ảnh giáo án viết tay, file PDF hoặc Word (.docx) vào đây'}
             </p>
             <p className="text-xs text-slate-500 mt-1">
-              Hỗ trợ PNG, JPG, JPEG, WEBP • Có thể tải nhiều trang nối tiếp theo chương và sắp xếp lại thứ tự
+              Hỗ trợ <strong>Ảnh (PNG, JPG, WEBP)</strong> • <strong>PDF (.pdf)</strong> •{' '}
+              <strong>Word (.docx)</strong> — có thể tải nhiều file &amp; sắp xếp lại thứ tự
             </p>
           </div>
         </div>
@@ -93,64 +115,102 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-slate-600 uppercase tracking-wider">
-              Thứ tự trang sẽ gửi cho AI ({files.length} trang)
+              Thứ tự tài liệu sẽ gửi cho AI ({files.length} file)
             </span>
             <span className="text-[11px] text-slate-400">
-              Dùng mũi tên để chỉnh đúng thứ tự từ Chương đầu → Chương cuối
+              Dùng mũi tên để chỉnh đúng thứ tự từ đầu → cuối
             </span>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            {files.map((file, idx) => (
-              <div
-                key={file.id}
-                className="relative group rounded-xl overflow-hidden border border-slate-200 bg-white shadow-xs hover:shadow-sm transition-shadow"
-              >
-                <div className="relative">
-                  <img
-                    src={file.preview}
-                    alt={file.name}
-                    className="w-full h-28 object-cover"
-                  />
-                  <span className="absolute top-1.5 left-1.5 px-2 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-bold backdrop-blur-xs">
-                    Trang {idx + 1}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => removeFile(file.id)}
-                    disabled={disabled}
-                    className="absolute top-1.5 right-1.5 p-1 rounded-md bg-white/90 hover:bg-red-50 text-slate-500 hover:text-red-600 shadow-xs transition-colors"
-                    title="Xóa ảnh"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                <div className="px-2 py-1.5 bg-white flex items-center justify-between gap-1 border-t border-slate-100">
-                  <span className="text-[11px] font-medium text-slate-700 truncate">
-                    {file.name}
-                  </span>
-                  <div className="flex items-center space-x-0.5 flex-shrink-0">
+            {files.map((file, idx) => {
+              const kind = getFileKind(file);
+              return (
+                <div
+                  key={file.id}
+                  className="relative group rounded-xl overflow-hidden border border-slate-200 bg-white shadow-xs hover:shadow-sm transition-shadow"
+                >
+                  <div className="relative">
+                    {kind === 'image' && file.preview ? (
+                      <img
+                        src={file.preview}
+                        alt={file.name}
+                        className="w-full h-28 object-cover"
+                      />
+                    ) : (
+                      <div
+                        className={`w-full h-28 flex flex-col items-center justify-center space-y-1.5 ${
+                          kind === 'pdf'
+                            ? 'bg-gradient-to-br from-rose-50 to-orange-50 text-rose-600'
+                            : kind === 'docx'
+                            ? 'bg-gradient-to-br from-blue-50 to-indigo-50 text-blue-600'
+                            : 'bg-slate-50 text-slate-600'
+                        }`}
+                      >
+                        {kind === 'pdf' ? (
+                          <FileText className="w-9 h-9" />
+                        ) : (
+                          <FileType2 className="w-9 h-9" />
+                        )}
+                        <div className="flex items-center space-x-1.5">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider ${
+                              kind === 'pdf'
+                                ? 'bg-rose-600 text-white'
+                                : kind === 'docx'
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-slate-600 text-white'
+                            }`}
+                          >
+                            {kind === 'pdf' ? 'PDF' : kind === 'docx' ? 'WORD' : 'TEXT'}
+                          </span>
+                          <span className="text-[10px] font-semibold text-slate-500">
+                            {formatFileSize(file.size)}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    <span className="absolute top-1.5 left-1.5 px-2 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-bold backdrop-blur-xs">
+                      #{idx + 1}
+                    </span>
                     <button
                       type="button"
-                      onClick={() => moveFile(idx, -1)}
-                      disabled={disabled || idx === 0}
-                      className="p-0.5 rounded hover:bg-slate-100 text-slate-500 disabled:opacity-25"
-                      title="Đưa lên trước"
+                      onClick={() => removeFile(file.id)}
+                      disabled={disabled}
+                      className="absolute top-1.5 right-1.5 p-1 rounded-md bg-white/90 hover:bg-red-50 text-slate-500 hover:text-red-600 shadow-xs transition-colors"
+                      title="Xóa file"
                     >
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => moveFile(idx, 1)}
-                      disabled={disabled || idx === files.length - 1}
-                      className="p-0.5 rounded hover:bg-slate-100 text-slate-500 disabled:opacity-25"
-                      title="Đưa ra sau"
-                    >
-                      <ChevronRight className="w-3.5 h-3.5" />
+                      <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
+                  <div className="px-2 py-1.5 bg-white flex items-center justify-between gap-1 border-t border-slate-100">
+                    <span className="text-[11px] font-medium text-slate-700 truncate" title={file.name}>
+                      {file.name}
+                    </span>
+                    <div className="flex items-center space-x-0.5 flex-shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => moveFile(idx, -1)}
+                        disabled={disabled || idx === 0}
+                        className="p-0.5 rounded hover:bg-slate-100 text-slate-500 disabled:opacity-25"
+                        title="Đưa lên trước"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => moveFile(idx, 1)}
+                        disabled={disabled || idx === files.length - 1}
+                        className="p-0.5 rounded hover:bg-slate-100 text-slate-500 disabled:opacity-25"
+                        title="Đưa ra sau"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}

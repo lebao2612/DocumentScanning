@@ -39,6 +39,7 @@ interface LessonEditorProps {
   onExport: (format: OutputFormat) => void;
   onOptimizeLayout: () => Promise<void>;
   isExporting: boolean;
+  exportElapsedSec?: number;
   isOptimizing: boolean;
   onReset: () => void;
 }
@@ -49,6 +50,7 @@ export const LessonEditor: React.FC<LessonEditorProps> = ({
   onExport,
   onOptimizeLayout,
   isExporting,
+  exportElapsedSec = 0,
   isOptimizing,
   onReset,
 }) => {
@@ -352,7 +354,11 @@ export const LessonEditor: React.FC<LessonEditorProps> = ({
             ) : (
               <Download className="w-4 h-4" />
             )}
-            <span>{isExporting ? 'Đang xuất file...' : `Tải ${format.toUpperCase()}`}</span>
+            <span>
+              {isExporting
+                ? `Đang xuất (${exportElapsedSec.toFixed(1)}s)...`
+                : `Tải ${format.toUpperCase()}`}
+            </span>
           </button>
         </div>
       </div>

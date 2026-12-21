@@ -50,7 +50,8 @@ export const fetchSampleResearchPlan = async (): Promise<LessonPlan> => {
 export const scanLessonPlan = async (
   files: File[],
   expandAbbreviations = true,
-  mode: PresentationMode = 'lesson_plan'
+  mode: PresentationMode = 'lesson_plan',
+  pageRange?: string
 ): Promise<LessonPlan> => {
   const formData = new FormData();
   files.forEach((file) => {
@@ -58,6 +59,9 @@ export const scanLessonPlan = async (
   });
   formData.append('expand_abbreviations', String(expandAbbreviations));
   formData.append('mode', mode);
+  if (pageRange && pageRange.trim()) {
+    formData.append('page_range', pageRange.trim());
+  }
 
   try {
     const response = await axios.post(`${API_BASE_URL}/api/scan`, formData, {

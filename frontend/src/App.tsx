@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Toaster, toast } from 'sonner';
 import {
   BarChart3,
   BookOpen,
+  Clock,
   FileCheck2,
   Layers,
   Loader2,
@@ -15,6 +16,7 @@ import {
 import { Header } from './components/Header';
 import { FileUploader } from './components/FileUploader';
 import { LessonEditor } from './components/LessonEditor';
+import { MascotEarthLoader } from './components/MascotEarthLoader';
 import {
   exportDocument,
   fetchSamplePlan,
@@ -27,27 +29,87 @@ import { LessonPlan, OutputFormat, PresentationMode, UploadFileWithPreview } fro
 export const App: React.FC = () => {
   const [files, setFiles] = useState<UploadFileWithPreview[]>([]);
   const [mode, setMode] = useState<PresentationMode>('lesson_plan');
+  const [pageRange, setPageRange] = useState('');
   const [expandAbbreviations, setExpandAbbreviations] = useState(true);
   const [isScanning, setIsScanning] = useState(false);
   const [isLoadingSample, setIsLoadingSample] = useState(false);
   const [isLoadingResearchSample, setIsLoadingResearchSample] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [exportFormat, setExportFormat] = useState<OutputFormat>('pptx');
   const [isOptimizing, setIsOptimizing] = useState(false);
   const [scannedPlan, setScannedPlan] = useState<LessonPlan | null>(null);
+  const [scanElapsedMs, setScanElapsedMs] = useState(0);
+  const [exportElapsedMs, setExportElapsedMs] = useState(0);
+  const [optimizeElapsedMs, setOptimizeElapsedMs] = useState(0);
+
+  useEffect(() => {
+    if (!isScanning) return;
+    const start = performance.now();
+    setScanElapsedMs(0);
+    const id = window.setInterval(() => {
+      setScanElapsedMs(performance.now() - start);
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [isScanning]);
+
+  useEffect(() => {
+    if (!isOptimizing) return;
+    const start = performance.now();
+    setOptimizeElapsedMs(0);
+    const id = window.setInterval(() => {
+      setOptimizeElapsedMs(performance.now() - start);
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [isOptimizing]);
+
+  useEffect(() => {
+    if (!isExporting) return;
+    const start = performance.now();
+    setExportElapsedMs(0);
+    const id = window.setInterval(() => {
+      setExportElapsedMs(performance.now() - start);
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [isExporting]);
+
+  const formatElapsed = (ms: number): string => {
+    const totalSec = ms / 1000;
+    if (totalSec < 60) return `${totalSec.toFixed(1)}s`;
+    const mins = Math.floor(totalSec / 60);
+    const remSec = (totalSec % 60).toFixed(0).padStart(2, '0');
+    return `${mins}p ${remSec}s`;
+  };
+
+  const getScanningStageLabel = (ms: number): string => {
+    const sec = ms / 1000;
+    if (sec < 3) return 'Đang đọc & trích xuất nội dung file...';
+    if (sec < 14) {
+      return mode === 'research_deck'
+        ? 'AI đang phân tích chương sách & thiết kế biểu đồ/bảng/KPI...'
+        : 'AI đang đọc nội dung & phân cấp Chương – Mục...';
+    }
+    return 'AI đang hoàn thiện bố cục slide & kiểm tra định dạng...';
+  };
+
+  const hasPdfFile = files.some(
+    (f) => f.name.toLowerCase().endsWith('.pdf') || f.type === 'application/pdf'
+  );
 
   const handleScan = async () => {
     if (files.length === 0) {
       toast.error(
         mode === 'research_deck'
-          ? 'Vui lòng tải lên ít nhất 1 ảnh trang sách / tài liệu nghiên cứu.'
-          : 'Vui lòng tải lên ít nhất 1 ảnh giáo án viết tay.'
+          ? 'Vui lòng tải lên ít nhất 1 file (PDF, Word .docx hoặc ảnh trang sách).'
+          : 'Vui lòng tải lên ít nhất 1 file (Ảnh viết tay, PDF hoặc Word .docx).'
       );
       return;
     }
 
+    const startedAt = performance.now();
     setIsScanning(true);
     try {
-      const plan = await scanLessonPlan(files, expandAbbreviations, mode);
+      const plan = await scanLessonPlan(files, expandAbbreviations, mode, pageRange);
+      const durationSec = (performance.now() - startedAt) / 1000;
       setScannedPlan(plan);
       const placeholderCount = plan.chapters.reduce(
         (acc, ch) => acc + ch.sections.filter((s) => s.is_data_placeholder).length,
@@ -55,14 +117,14 @@ export const App: React.FC = () => {
       );
       toast.success(
         mode === 'research_deck'
-          ? `Đã tổng hợp bài thuyết trình nghiên cứu (${plan.chapters.length} phần${
-              placeholderCount > 0 ? `, kèm ${placeholderCount} slide mẫu gợi ý số liệu` : ''
+          ? `Hoàn tất bài thuyết trình nghiên cứu trong ${durationSec.toFixed(1)}s (${plan.chapters.length} phần${
+              placeholderCount > 0 ? `, ${placeholderCount} slide mẫu gợi ý số liệu` : ''
             })!`
-          : `Đã phân tích thành công ${plan.chapters.length} chương & tạo bố cục thuyết trình!`
+          : `Đã chuyển đổi xong ${plan.chapters.length} chương thành slide trong ${durationSec.toFixed(1)}s!`
       );
     } catch (err: any) {
       console.error('Scanning error:', err);
-      toast.error(err?.message || 'Không thể nhận diện nội dung từ ảnh. Vui lòng thử lại.');
+      toast.error(err?.message || 'Không thể nhận diện nội dung từ tài liệu. Vui lòng thử lại.');
     } finally {
       setIsScanning(false);
     }
@@ -113,9 +175,12 @@ export const App: React.FC = () => {
   const handleExport = async (format: OutputFormat) => {
     if (!scannedPlan) return;
 
+    const startedAt = performance.now();
+    setExportFormat(format);
     setIsExporting(true);
     try {
       const blob = await exportDocument(scannedPlan, format);
+      const durationSec = (performance.now() - startedAt) / 1000;
 
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -131,8 +196,8 @@ export const App: React.FC = () => {
 
       toast.success(
         format === 'pptx'
-          ? 'Đã xuất file PowerPoint (.pptx) kèm nền HD & hiệu ứng thành công!'
-          : 'Đã xuất file Word (.docx) theo cấu trúc Chương – Mục thành công!'
+          ? `Đã xuất file PowerPoint (.pptx) trong ${durationSec.toFixed(1)}s!`
+          : `Đã xuất file Word (.docx) trong ${durationSec.toFixed(1)}s!`
       );
     } catch (err: any) {
       console.error('Export error:', err);
@@ -145,11 +210,36 @@ export const App: React.FC = () => {
   const handleReset = () => {
     setScannedPlan(null);
     setFiles([]);
+    setPageRange('');
   };
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 font-sans text-slate-800">
       <Toaster position="top-right" richColors />
+      <MascotEarthLoader
+        visible={isScanning || isOptimizing || isExporting}
+        stageLabel={
+          isExporting
+            ? exportFormat === 'pptx'
+              ? 'Đang đóng gói file PowerPoint (.pptx) kèm hiệu ứng & nền...'
+              : 'Đang đóng gói file Word (.docx) chuẩn chỉnh...'
+            : isOptimizing
+            ? 'AI đang sắp xếp lại bố cục & tối ưu bài thuyết trình...'
+            : getScanningStageLabel(scanElapsedMs)
+        }
+        elapsedText={formatElapsed(
+          isExporting ? exportElapsedMs : isOptimizing ? optimizeElapsedMs : scanElapsedMs
+        )}
+        subtitle={
+          isExporting
+            ? 'Đang đồng bộ bố cục, biểu đồ, bảng biểu và hiệu ứng chuyển slide 1:1...'
+            : isOptimizing
+            ? 'Đang cân đối mật độ chữ, đánh số liền mạch và đa dạng hóa layout slide.'
+            : mode === 'research_deck'
+            ? 'Chú linh vật đang gom kiến thức, vẽ biểu đồ/bảng và chuẩn bị gợi ý nguồn số liệu cho bạn!'
+            : 'Chú linh vật đang đọc tài liệu, phân chia Chương – Mục và dựng slide chuẩn đẹp cho bạn!'
+        }
+      />
       <Header />
 
       <main
@@ -285,6 +375,28 @@ export const App: React.FC = () => {
 
               <FileUploader files={files} onFilesChange={setFiles} disabled={isScanning} mode={mode} />
 
+              {/* Optional PDF Page Range Selector (appears automatically when a PDF is uploaded) */}
+              {hasPdfFile && (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-4 py-3 rounded-xl bg-rose-50/70 border border-rose-200">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-bold text-rose-900">
+                      Khoảng trang PDF muốn chuyển sang Slide (tùy chọn)
+                    </div>
+                    <p className="text-[11px] text-rose-800/80">
+                      Để trống để đọc toàn bộ file PDF (tối đa 120 trang chữ), hoặc nhập ví dụ: <code className="bg-white px-1 rounded border border-rose-200">1-20</code> hay <code className="bg-white px-1 rounded border border-rose-200">5, 10-18</code>.
+                    </p>
+                  </div>
+                  <input
+                    type="text"
+                    value={pageRange}
+                    onChange={(e) => setPageRange(e.target.value)}
+                    disabled={isScanning}
+                    placeholder="VD: 1-20 (mặc định: toàn bộ)"
+                    className="sm:w-56 px-3 py-1.5 rounded-lg border border-rose-300 bg-white text-xs font-semibold text-slate-800 outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-200"
+                  />
+                </div>
+              )}
+
               {/* AI Scan Option (Fixed consistent height across modes to prevent layout shift) */}
               {mode === 'lesson_plan' ? (
                 <label className="min-h-[74px] flex items-center space-x-3 px-4 py-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer hover:bg-slate-100/70 transition-colors">
@@ -309,11 +421,13 @@ export const App: React.FC = () => {
                   <BarChart3 className="w-4 h-4 text-indigo-600 flex-shrink-0" />
                   <div className="space-y-0.5">
                     <div className="text-xs sm:text-sm font-bold text-indigo-950 leading-snug">
-                      Chế độ Tổng hợp Nghiên cứu Chuyên sâu ({files.length} trang đã chọn)
+                      Chế độ Tổng hợp Nghiên cứu Chuyên sâu ({files.length} file đã chọn)
                     </div>
                     <p className="text-xs text-indigo-900/80 leading-relaxed">
-                      {files.length > 7
-                        ? 'Bạn đã tải trên 7 trang — AI sẽ tự động chia lô 6 trang → tổng hợp toàn chương để không bỏ sót kiến thức nào.'
+                      {hasPdfFile
+                        ? 'PDF có chữ sẵn sẽ được trích xuất trực tiếp siêu nhanh; trang PDF dạng ảnh scan tự động chuyển qua Gemini Vision đọc & tổng hợp.'
+                        : files.length > 8
+                        ? 'Bạn đã tải trên 8 trang — AI tự động chia lô 8 trang (Flash Lite hạn mức cao) rồi tổng hợp toàn chương bằng model Flash cao cấp.'
                         : 'AI tự lọc ý cốt lõi, trực quan hóa bằng Biểu đồ / Bảng / KPI / Timeline và gắn sẵn Slide mẫu + nguồn tra cứu cho số liệu còn thiếu.'}
                     </p>
                   </div>
@@ -324,9 +438,13 @@ export const App: React.FC = () => {
                 type="button"
                 onClick={handleScan}
                 disabled={isScanning || files.length === 0}
-                className={`w-full py-3.5 px-6 rounded-xl font-bold text-base flex items-center justify-center space-x-2 transition-all shadow-md ${
-                  isScanning || files.length === 0
+                className={`w-full py-3.5 px-6 rounded-xl font-bold text-base flex items-center justify-center space-x-2.5 transition-all shadow-md ${
+                  files.length === 0
                     ? 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
+                    : isScanning
+                    ? mode === 'research_deck'
+                      ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white cursor-wait opacity-95'
+                      : 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white cursor-wait opacity-95'
                     : mode === 'research_deck'
                     ? 'bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 active:scale-[0.99] text-white shadow-indigo-500/25'
                     : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 active:scale-[0.99] text-white shadow-blue-500/25'
@@ -334,13 +452,11 @@ export const App: React.FC = () => {
               >
                 {isScanning ? (
                   <>
-                    <Loader2 className="w-5 h-5 animate-spin text-white" />
-                    <span>
-                      {mode === 'research_deck'
-                        ? files.length > 7
-                          ? `AI đang phân tích ${files.length} trang sách theo lô & thiết kế bài nghiên cứu...`
-                          : 'AI đang tổng hợp trang sách, vẽ biểu đồ & gợi ý số liệu nghiên cứu...'
-                        : 'AI đang đọc chữ viết tay & thiết kế bố cục Chương/Mục...'}
+                    <Loader2 className="w-5 h-5 animate-spin text-white flex-shrink-0" />
+                    <span className="truncate">{getScanningStageLabel(scanElapsedMs)}</span>
+                    <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full bg-white/20 text-white text-xs font-mono font-bold flex-shrink-0">
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>{formatElapsed(scanElapsedMs)}</span>
                     </span>
                   </>
                 ) : (
@@ -348,8 +464,8 @@ export const App: React.FC = () => {
                     <Sparkles className="w-5 h-5" />
                     <span>
                       {mode === 'research_deck'
-                        ? 'Tổng hợp Trang sách → Bài Thuyết Trình Nghiên Cứu'
-                        : 'Quét ảnh & Tự động chia bố cục bằng AI'}
+                        ? 'Tổng hợp Tài liệu → Bài Thuyết Trình Nghiên Cứu'
+                        : 'Chuyển tài liệu & Tự động chia bố cục bằng AI'}
                     </span>
                   </>
                 )}
@@ -400,6 +516,7 @@ export const App: React.FC = () => {
             onExport={handleExport}
             onOptimizeLayout={handleOptimizeLayout}
             isExporting={isExporting}
+            exportElapsedSec={exportElapsedMs / 1000}
             isOptimizing={isOptimizing}
             onReset={handleReset}
           />

@@ -52,12 +52,11 @@ from services.ai_service import (
     get_sample_research_plan,
     load_slide_generation_rules,
     optimize_lesson_plan_layout,
-    parse_lesson_plan_images,
+    parse_lesson_plan_inputs,
 )
 from services.doc_service import generate_ppt, generate_word
+from services.input_extractor import ALL_SUPPORTED_EXTS, extract_documents
 from services.themes import list_themes as get_theme_catalog
-
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 
 mcp = MCPServer(
     "document-scanning",
@@ -79,8 +78,8 @@ def _natural_sort_key(path: Path):
     ]
 
 
-def _collect_image_files(input_paths: List[str]) -> List[Path]:
-    """Expands a mix of image file paths and folder paths into an ordered list of image files."""
+def _collect_input_files(input_paths: List[str]) -> List[Path]:
+    """Expands a mix of Image/PDF/DOCX file paths and folder paths into an ordered file list."""
     resolved_files: List[Path] = []
     seen = set()
 
@@ -90,7 +89,7 @@ def _collect_image_files(input_paths: List[str]) -> List[Path]:
             raise FileNotFoundError(f"Không tìm thấy đường dẫn: {raw}")
         if p.is_dir():
             children = sorted(
-                (f for f in p.iterdir() if f.is_file() and f.suffix.lower() in IMAGE_EXTENSIONS),
+                (f for f in p.iterdir() if f.is_file() and f.suffix.lower() in ALL_SUPPORTED_EXTS),
                 key=_natural_sort_key,
             )
             for child in children:
@@ -98,24 +97,20 @@ def _collect_image_files(input_paths: List[str]) -> List[Path]:
                     seen.add(child)
                     resolved_files.append(child)
         elif p.is_file():
-            if p.suffix.lower() not in IMAGE_EXTENSIONS:
-                raise ValueError(f"Định dạng ảnh không hỗ trợ: {p.name}")
+            if p.suffix.lower() not in ALL_SUPPORTED_EXTS:
+                raise ValueError(f"Định dạng file không hỗ trợ: {p.name} (Hỗ trợ Ảnh, PDF, DOCX)")
             if p not in seen:
                 seen.add(p)
                 resolved_files.append(p)
 
     if not resolved_files:
-        raise ValueError("Không tìm thấy file ảnh hợp lệ nào trong danh sách đường dẫn đã cung cấp.")
+        raise ValueError("Không tìm thấy file ảnh, PDF hoặc Word (.docx) hợp lệ nào.")
     return resolved_files
 
 
-def _load_pil_images(paths: List[Path]) -> List[Image.Image]:
-    images: List[Image.Image] = []
-    for p in paths:
-        img = Image.open(p)
-        img.load()
-        images.append(img)
-    return images
+def _extract_from_paths(paths: List[Path], page_range: Optional[str] = None):
+    raw_items = [(p.name, p.read_bytes()) for p in paths]
+    return extract_documents(raw_items, page_range=page_range)
 
 
 def _summarize_placeholders(plan: LessonPlan) -> List[dict]:
@@ -165,7 +160,7 @@ def list_themes() -> str:
             "timeline",
         ],
         "transitions": ["none", "fade", "push", "wipe", "zoom", "split"],
-        "animations": ["none", "fade_in", "fly_up", "fly_left", "zoom_in"],
+        "animations": ["none", "fade_in", "fly_in", "wipe_in", "zoom_in"],
         "themes": get_theme_catalog(),
     }
     return json.dumps(payload, ensure_ascii=False, indent=2)
@@ -185,23 +180,26 @@ def scan_documents(
     input_paths: List[str],
     mode: PresentationMode = "lesson_plan",
     expand_abbreviations: bool = True,
+    page_range: Optional[str] = None,
 ) -> str:
     """
-    Quét một hoặc nhiều ảnh tài liệu (hoặc thư mục chứa ảnh) bằng Gemini Vision AI.
-    - mode='lesson_plan': Số hóa trung thực vở ghi / giáo án viết tay.
-    - mode='research_deck': Tổng hợp nhiều trang sách dài thành bài thuyết trình nghiên cứu trực quan
-      (biểu đồ, bảng, KPI, timeline, speaker notes, và tự động tạo slide mẫu + gợi ý tìm số liệu còn thiếu).
-    Trả về JSON chứa 'plan' (LessonPlan đầy đủ) và 'data_placeholders' (danh sách slide cần bổ sung số liệu).
+    Đọc một hoặc nhiều tài liệu: Ảnh (PNG/JPG/WEBP), PDF (.pdf), Word (.docx), hoặc thư mục chứa file.
+    - mode='lesson_plan': Số hóa trung thực vở ghi / giáo án.
+    - mode='research_deck': Tổng hợp sách/PDF/Word dài thành bài thuyết trình nghiên cứu trực quan
+      (biểu đồ, bảng, KPI, timeline, speaker notes, và slide mẫu + gợi ý tìm số liệu còn thiếu).
+    - page_range: Khoảng trang PDF tùy chọn (VD: '1-20' hoặc '3, 5-12').
     """
-    image_paths = _collect_image_files(input_paths)
-    images = _load_pil_images(image_paths)
-    plan = parse_lesson_plan_images(
-        images,
+    file_paths = _collect_input_files(input_paths)
+    extracted = _extract_from_paths(file_paths, page_range=page_range)
+    plan = parse_lesson_plan_inputs(
+        images=extracted.images,
+        text_blocks=extracted.text_blocks,
         expand_abbreviations=expand_abbreviations,
         mode=mode,
     )
     result = {
-        "scanned_files": [str(p) for p in image_paths],
+        "scanned_files": [str(p) for p in file_paths],
+        "source_summary": extracted.source_summary,
         "mode": plan.mode,
         "chapters_count": len(plan.chapters),
         "sections_count": sum(len(c.sections) for c in plan.chapters),
@@ -342,14 +340,16 @@ def convert_to_deck(
     output_format: Literal["pptx", "docx"] = "pptx",
     theme_id: str = "academic_navy",
     expand_abbreviations: bool = True,
+    page_range: Optional[str] = None,
 ) -> str:
     """
-    Lệnh gộp 1 bước: quét ảnh từ input_paths (file hoặc thư mục) và xuất thẳng ra .pptx hoặc .docx.
+    Lệnh gộp 1 bước: đọc Ảnh / PDF / Word (.docx) từ input_paths và xuất thẳng ra .pptx hoặc .docx.
     """
-    image_paths = _collect_image_files(input_paths)
-    images = _load_pil_images(image_paths)
-    plan = parse_lesson_plan_images(
-        images,
+    file_paths = _collect_input_files(input_paths)
+    extracted = _extract_from_paths(file_paths, page_range=page_range)
+    plan = parse_lesson_plan_inputs(
+        images=extracted.images,
+        text_blocks=extracted.text_blocks,
         expand_abbreviations=expand_abbreviations,
         mode=mode,
     )
@@ -361,7 +361,8 @@ def convert_to_deck(
             theme_id=theme_id,
         )
     )
-    export_res["scanned_files_count"] = len(image_paths)
+    export_res["scanned_files_count"] = len(file_paths)
+    export_res["source_summary"] = extracted.source_summary
     export_res["data_placeholders"] = _summarize_placeholders(plan)
     return json.dumps(export_res, ensure_ascii=False, indent=2)
 
