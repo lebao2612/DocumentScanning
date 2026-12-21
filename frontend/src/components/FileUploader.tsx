@@ -1,18 +1,20 @@
 import React, { useCallback } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { UploadCloud, X, ChevronLeft, ChevronRight } from 'lucide-react';
-import { UploadFileWithPreview } from '../types';
+import { PresentationMode, UploadFileWithPreview } from '../types';
 
 interface FileUploaderProps {
   files: UploadFileWithPreview[];
   onFilesChange: (files: UploadFileWithPreview[]) => void;
   disabled?: boolean;
+  mode?: PresentationMode;
 }
 
 export const FileUploader: React.FC<FileUploaderProps> = ({
   files,
   onFilesChange,
   disabled = false,
+  mode = 'lesson_plan',
 }) => {
   const onDrop = useCallback(
     (acceptedFiles: File[]) => {
@@ -61,13 +63,23 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
       >
         <input {...getInputProps()} />
         <div className="flex flex-col items-center justify-center space-y-2.5">
-          <div className="w-12 h-12 rounded-2xl bg-blue-50 flex items-center justify-center text-blue-600 shadow-xs">
+          <div
+            className={`w-12 h-12 rounded-2xl flex items-center justify-center shadow-xs transition-colors ${
+              mode === 'research_deck'
+                ? 'bg-indigo-50 text-indigo-600'
+                : 'bg-blue-50 text-blue-600'
+            }`}
+          >
             <UploadCloud className="w-6 h-6" />
           </div>
           <div>
             <p className="text-sm sm:text-base font-bold text-slate-800">
               {isDragActive
-                ? 'Thả các trang ảnh giáo án vào đây...'
+                ? mode === 'research_deck'
+                  ? 'Thả các trang sách / tài liệu vào đây...'
+                  : 'Thả các trang ảnh giáo án vào đây...'
+                : mode === 'research_deck'
+                ? 'Kéo & thả ảnh các trang sách / tài liệu, hoặc bấm để chọn nhiều trang'
                 : 'Kéo & thả ảnh giáo án viết tay, hoặc bấm để chọn nhiều trang'}
             </p>
             <p className="text-xs text-slate-500 mt-1">

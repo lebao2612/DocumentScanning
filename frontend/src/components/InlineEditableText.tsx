@@ -42,9 +42,10 @@ export const InlineEditableText: React.FC<InlineEditableTextProps> = ({
   };
 
   if (!editable) {
+    if (!value) return null;
     return (
       <span className={className} style={style}>
-        {value || placeholder}
+        {value}
       </span>
     );
   }

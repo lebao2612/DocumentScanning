@@ -1,4 +1,5 @@
 export type OutputFormat = 'docx' | 'pptx';
+export type PresentationMode = 'lesson_plan' | 'research_deck';
 
 export type LayoutType =
   | 'auto'
@@ -7,13 +8,53 @@ export type LayoutType =
   | 'cards'
   | 'numbered_steps'
   | 'comparison'
-  | 'highlight';
+  | 'highlight'
+  | 'stats_kpi'
+  | 'chart'
+  | 'table'
+  | 'timeline';
 
+export type ChartKind = 'bar' | 'line' | 'pie';
 export type TransitionType = 'fade' | 'push' | 'wipe' | 'zoom' | 'split' | 'none';
 export type AnimationType = 'fade_in' | 'fly_in' | 'wipe_in' | 'zoom_in' | 'none';
 export type AnimationTrigger = 'auto' | 'on_click';
 export type TextAlignType = 'left' | 'center' | 'right';
 export type OverlayKind = 'text' | 'image' | 'rect' | 'circle' | 'arrow' | 'callout';
+
+export interface ChartSeries {
+  name: string;
+  values: number[];
+}
+
+export interface ChartData {
+  chart_type: ChartKind;
+  title?: string | null;
+  unit?: string | null;
+  categories: string[];
+  series: ChartSeries[];
+  source_note?: string | null;
+}
+
+export interface TableData {
+  headers: string[];
+  rows: string[][];
+  caption?: string | null;
+}
+
+export interface KpiMetric {
+  value: string;
+  label: string;
+  trend?: string | null;
+  description?: string | null;
+}
+
+export interface ResearchSuggestion {
+  missing_data: string;
+  why_needed?: string | null;
+  suggested_sources: string[];
+  search_queries: string[];
+  how_to_fill?: string | null;
+}
 
 export interface OverlayElement {
   id: string;
@@ -33,6 +74,11 @@ export interface OverlayElement {
   align?: TextAlignType;
 }
 
+export interface BlockOffset {
+  dx: number;
+  dy: number;
+}
+
 export interface SlideOverride {
   font_family?: string | null;
   font_scale?: number | null;
@@ -48,6 +94,9 @@ export interface SlideOverride {
   transition?: TransitionType | null;
   animation?: AnimationType | null;
   speaker_notes?: string | null;
+  hidden_blocks?: string[];
+  custom_texts?: Record<string, string>;
+  block_offsets?: Record<string, BlockOffset>;
   elements?: OverlayElement[];
 }
 
@@ -64,6 +113,12 @@ export interface SectionItem {
   layout: LayoutType;
   summary?: string | null;
   items: SubItem[];
+  chart_data?: ChartData | null;
+  table_data?: TableData | null;
+  kpi_metrics?: KpiMetric[];
+  is_data_placeholder?: boolean;
+  research_suggestion?: ResearchSuggestion | null;
+  speaker_notes?: string | null;
 }
 
 export interface ChapterItem {
@@ -76,6 +131,7 @@ export interface ChapterItem {
 export interface PresentationStyle {
   theme_id: string;
   font_family?: string;
+  custom_bg_color?: string | null;
   custom_bg_image?: string | null;
   transition: TransitionType;
   animation: AnimationType;
@@ -86,6 +142,7 @@ export interface PresentationStyle {
 }
 
 export interface LessonPlan {
+  mode?: PresentationMode;
   title?: string | null;
   subtitle?: string | null;
   teacher_name?: string | null;

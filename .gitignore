@@ -5,6 +5,11 @@
 .env.*
 !.env.example
 !**/.env.example
+mcp_config.json
+**/mcp_config.json
+.cursor/mcp.json
+!mcp_config.example.json
+!**/mcp_config.example.json
 *.pem
 *.key
 secrets/

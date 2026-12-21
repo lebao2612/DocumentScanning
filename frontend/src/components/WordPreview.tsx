@@ -112,6 +112,113 @@ export const WordPreview: React.FC<WordPreviewProps> = ({ plan }) => {
                     <p className="text-xs sm:text-sm italic text-slate-500">{sec.summary}</p>
                   )}
 
+                  {/* KPI Metrics Grid */}
+                  {sec.kpi_metrics && sec.kpi_metrics.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                      {sec.kpi_metrics.map((m, mIdx) => (
+                        <div
+                          key={mIdx}
+                          className="rounded-xl p-3 border text-center space-y-1"
+                          style={{
+                            backgroundColor: tintBg,
+                            borderColor: theme.card_border,
+                          }}
+                        >
+                          <div className="text-xl font-extrabold" style={{ color: primaryColor }}>
+                            {m.value}
+                          </div>
+                          <div className="text-xs font-bold text-slate-900">{m.label}</div>
+                          {m.description && (
+                            <div className="text-[11px] text-slate-600 leading-snug">
+                              {m.description}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Table Data */}
+                  {sec.table_data && sec.table_data.headers.length > 0 && (
+                    <div className="overflow-x-auto pt-1 space-y-1">
+                      <table className="w-full text-xs border-collapse rounded-lg overflow-hidden border border-slate-200">
+                        <thead>
+                          <tr style={{ backgroundColor: primaryColor }} className="text-white">
+                            {sec.table_data.headers.map((h, hIdx) => (
+                              <th key={hIdx} className="px-3 py-2 text-left font-bold">
+                                {h}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sec.table_data.rows.map((row, rIdx) => (
+                            <tr
+                              key={rIdx}
+                              className={rIdx % 2 === 1 ? 'bg-slate-50' : 'bg-white'}
+                            >
+                              {sec.table_data!.headers.map((_, cIdx) => (
+                                <td
+                                  key={cIdx}
+                                  className={`px-3 py-2 border-t border-slate-200 ${
+                                    cIdx === 0 ? 'font-bold text-slate-900' : 'text-slate-700'
+                                  }`}
+                                >
+                                  {row[cIdx] || ''}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                      {sec.table_data.caption && (
+                        <p className="text-[11px] italic text-slate-500">{sec.table_data.caption}</p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Chart Data Summary */}
+                  {sec.chart_data && sec.chart_data.categories.length > 0 && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-1.5">
+                      <div className="text-xs font-bold text-slate-800">
+                        Biểu đồ ({sec.chart_data.chart_type.toUpperCase()}):{' '}
+                        {sec.chart_data.title || sec.header}
+                        {sec.chart_data.unit ? ` (${sec.chart_data.unit})` : ''}
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-[11px] border-collapse">
+                          <thead>
+                            <tr className="border-b border-slate-200 text-slate-600">
+                              <th className="py-1 pr-3 text-left font-bold">Danh mục</th>
+                              {sec.chart_data.series.map((sr, srIdx) => (
+                                <th key={srIdx} className="py-1 px-2 text-right font-bold">
+                                  {sr.name}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {sec.chart_data.categories.map((cat, cIdx) => (
+                              <tr key={cIdx} className="border-b border-slate-100 last:border-0">
+                                <td className="py-1 pr-3 font-semibold text-slate-800">{cat}</td>
+                                {sec.chart_data!.series.map((sr, srIdx) => (
+                                  <td key={srIdx} className="py-1 px-2 text-right font-mono text-slate-700">
+                                    {sr.values[cIdx] ?? 0}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      {sec.chart_data.source_note && (
+                        <p className="text-[10.5px] italic text-slate-500">
+                          {sec.chart_data.source_note}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
                   <div className="space-y-2.5 pl-2">
                     {sec.items.map((item, iIdx) => (
                       <div key={iIdx} className="space-y-1">
@@ -145,6 +252,31 @@ export const WordPreview: React.FC<WordPreviewProps> = ({ plan }) => {
                       </div>
                     ))}
                   </div>
+
+                  {/* Research Suggestion Box */}
+                  {sec.research_suggestion && (
+                    <div className="mt-2 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs space-y-1">
+                      <div className="font-extrabold text-amber-900">
+                        ★ GỢI Ý TÌM SỐ LIỆU NGHIÊN CỨU
+                        {sec.is_data_placeholder ? ' (SLIDE MẪU)' : ''}
+                      </div>
+                      <div className="text-amber-950">
+                        <strong>Cần bổ sung:</strong> {sec.research_suggestion.missing_data}
+                      </div>
+                      {sec.research_suggestion.suggested_sources?.length > 0 && (
+                        <div className="text-amber-900">
+                          <strong>Nguồn gợi ý:</strong>{' '}
+                          {sec.research_suggestion.suggested_sources.join(' • ')}
+                        </div>
+                      )}
+                      {sec.research_suggestion.search_queries?.length > 0 && (
+                        <div className="text-amber-900">
+                          <strong>Từ khóa tìm kiếm:</strong>{' '}
+                          {sec.research_suggestion.search_queries.map((q) => `"${q}"`).join(' | ')}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

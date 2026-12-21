@@ -13,7 +13,9 @@ from lxml import etree
 from PIL import Image
 
 from pptx import Presentation
+from pptx.chart.data import CategoryChartData
 from pptx.dml.color import RGBColor as PptxRGBColor
+from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.oxml.ns import qn as pptx_qn
@@ -23,9 +25,11 @@ from models.schemas import (
     AnimationTrigger,
     AnimationType,
     ChapterItem,
+    KpiMetric,
     LayoutType,
     LessonPlan,
     OverlayElement,
+    ResearchSuggestion,
     SectionItem,
     SlideOverride,
     SubItem,
@@ -52,6 +56,17 @@ def _docx_rgb(hex_color: str) -> RGBColor:
 
 def _hex_no_hash(hex_color: str) -> str:
     return hex_color.lstrip("#").upper()
+
+
+def _is_light_hex(hex_color: Optional[str]) -> bool:
+    """Returns True if a hex color has high perceived luminance (needs dark text for readability)."""
+    if not hex_color or not hex_color.startswith("#"):
+        return False
+    try:
+        r, g, b = hex_to_rgb(hex_color)
+        return (0.299 * r + 0.587 * g + 0.114 * b) > 150
+    except Exception:
+        return False
 
 
 def _format_section_title(sec: SectionItem) -> str:
@@ -119,7 +134,21 @@ def _compute_adaptive_sizes(
 
 def _resolve_layout(sec: SectionItem) -> LayoutType:
     if sec.layout and sec.layout != "auto":
+        # Gracefully fall back if specialized data payload is missing
+        if sec.layout == "chart" and not (sec.chart_data and sec.chart_data.categories and sec.chart_data.series):
+            return "cards" if len(sec.items) >= 2 else "bullets"
+        if sec.layout == "table" and not (sec.table_data and sec.table_data.headers):
+            return "two_columns" if len(sec.items) >= 2 else "bullets"
+        if sec.layout == "stats_kpi" and not sec.kpi_metrics:
+            return "cards" if len(sec.items) >= 2 else "bullets"
         return sec.layout
+
+    if sec.chart_data and sec.chart_data.categories and sec.chart_data.series:
+        return "chart"
+    if sec.table_data and sec.table_data.headers:
+        return "table"
+    if sec.kpi_metrics:
+        return "stats_kpi"
 
     items = sec.items or []
     n = len(items)
@@ -376,6 +405,112 @@ def generate_word(data: LessonPlan) -> bytes:
                     r_hl.font.bold = True
                     r_hl.font.color.rgb = RGBColor(146, 64, 14)
 
+            # Word support for Research KPIs, Tables, Charts & Research Suggestions
+            if sec.kpi_metrics:
+                kpi_tbl = doc.add_table(rows=1, cols=min(4, len(sec.kpi_metrics)))
+                kpi_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+                for k_i, km in enumerate(sec.kpi_metrics[:4]):
+                    kc = kpi_tbl.cell(0, k_i)
+                    _set_cell_background(kc, tint_hex)
+                    _set_cell_margins(kc, top=100, bottom=100, left=120, right=120)
+                    _set_cell_borders(kc, left_color=primary_hex, border_color=theme.card_border)
+                    pk1 = kc.paragraphs[0]
+                    rk1 = pk1.add_run(km.value)
+                    rk1.font.name = "Arial"
+                    rk1.font.size = Pt(14)
+                    rk1.font.bold = True
+                    rk1.font.color.rgb = _docx_rgb(primary_hex)
+                    pk2 = kc.add_paragraph()
+                    rk2 = pk2.add_run(km.label)
+                    rk2.font.name = "Arial"
+                    rk2.font.size = Pt(9.5)
+                    rk2.font.bold = True
+                    rk2.font.color.rgb = text_dark
+                    if km.description:
+                        pk3 = kc.add_paragraph()
+                        rk3 = pk3.add_run(km.description)
+                        rk3.font.name = "Arial"
+                        rk3.font.size = Pt(8.5)
+                        rk3.font.color.rgb = text_muted
+
+            if sec.table_data and sec.table_data.headers:
+                ncols = len(sec.table_data.headers)
+                nrows = 1 + len(sec.table_data.rows)
+                wtbl = doc.add_table(rows=nrows, cols=ncols)
+                wtbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+                for c_i, hdr_t in enumerate(sec.table_data.headers):
+                    hc = wtbl.cell(0, c_i)
+                    _set_cell_background(hc, primary_hex)
+                    _set_cell_margins(hc, top=90, bottom=90, left=120, right=120)
+                    ph = hc.paragraphs[0]
+                    rh = ph.add_run(hdr_t)
+                    rh.font.name = "Arial"
+                    rh.font.size = Pt(10)
+                    rh.font.bold = True
+                    rh.font.color.rgb = RGBColor(255, 255, 255)
+                for r_i, row_vals in enumerate(sec.table_data.rows, 1):
+                    bg_r = "#F8FAFC" if r_i % 2 == 0 else "#FFFFFF"
+                    for c_i in range(ncols):
+                        val = row_vals[c_i] if c_i < len(row_vals) else ""
+                        rc = wtbl.cell(r_i, c_i)
+                        _set_cell_background(rc, bg_r)
+                        _set_cell_margins(rc, top=75, bottom=75, left=120, right=120)
+                        _set_cell_borders(rc, border_color="E2E8F0")
+                        pr = rc.paragraphs[0]
+                        rr = pr.add_run(val)
+                        rr.font.name = "Arial"
+                        rr.font.size = Pt(9.5)
+                        rr.font.bold = c_i == 0
+                        rr.font.color.rgb = text_dark
+
+            if sec.chart_data and sec.chart_data.categories and sec.chart_data.series:
+                p_ch_t = doc.add_paragraph()
+                p_ch_t.paragraph_format.space_before = Pt(6)
+                r_ct = p_ch_t.add_run(
+                    f"Biểu đồ ({sec.chart_data.chart_type.upper()}): {sec.chart_data.title or sec.header}"
+                )
+                r_ct.font.name = "Arial"
+                r_ct.font.size = Pt(10.5)
+                r_ct.font.bold = True
+                r_ct.font.color.rgb = _docx_rgb(primary_hex)
+                for ser in sec.chart_data.series:
+                    pairs = ", ".join(
+                        f"{cat}: {val}{sec.chart_data.unit or ''}"
+                        for cat, val in zip(sec.chart_data.categories, ser.values)
+                    )
+                    p_ser = doc.add_paragraph(style="List Bullet")
+                    r_ser = p_ser.add_run(f"{ser.name}: {pairs}")
+                    r_ser.font.name = "Arial"
+                    r_ser.font.size = Pt(9.5)
+
+            if sec.research_suggestion:
+                rs = sec.research_suggestion
+                rs_tbl = doc.add_table(rows=1, cols=1)
+                rs_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+                rcell = rs_tbl.cell(0, 0)
+                _set_cell_background(rcell, "#FFFBEB")
+                _set_cell_margins(rcell, top=90, bottom=90, left=160, right=140)
+                _set_cell_borders(rcell, left_color="#D97706", border_color="FDE68A")
+                p_rs1 = rcell.paragraphs[0]
+                r_rs1 = p_rs1.add_run(f"🔍 GỢI Ý TÌM SỐ LIỆU NGHIÊN CỨU: {rs.missing_data}")
+                r_rs1.font.name = "Arial"
+                r_rs1.font.size = Pt(10)
+                r_rs1.font.bold = True
+                r_rs1.font.color.rgb = RGBColor(146, 64, 14)
+                if rs.suggested_sources:
+                    p_rs2 = rcell.add_paragraph()
+                    r_rs2 = p_rs2.add_run("Nguồn đề xuất: " + " • ".join(rs.suggested_sources))
+                    r_rs2.font.name = "Arial"
+                    r_rs2.font.size = Pt(9.5)
+                    r_rs2.font.color.rgb = text_dark
+                if rs.search_queries:
+                    p_rs3 = rcell.add_paragraph()
+                    r_rs3 = p_rs3.add_run("Từ khóa tìm kiếm: " + " | ".join(rs.search_queries))
+                    r_rs3.font.name = "Arial"
+                    r_rs3.font.size = Pt(9.0)
+                    r_rs3.font.italic = True
+                    r_rs3.font.color.rgb = text_muted
+
         doc.add_paragraph().paragraph_format.space_after = Pt(8)
 
     buffer = BytesIO()
@@ -413,10 +548,12 @@ def _set_slide_background(
     variant: Variant,
     override: Optional[SlideOverride] = None,
     global_custom_bg_image: Optional[str] = None,
-) -> None:
+    global_custom_bg_color: Optional[str] = None,
+) -> Optional[str]:
     """
     Sets a true OOXML <p:bg> Slide Background (never a clickable foreground Picture shape!)
-    supporting solid custom colors, uploaded custom images, or theme HD backgrounds.
+    supporting per-slide & global solid colors, uploaded images, or theme HD backgrounds.
+    Returns the effective solid hex color if a solid color fill was used, else None.
     """
     cSld = slide._element.cSld
     existing_bg = cSld.find(pptx_qn("p:bg"))
@@ -436,11 +573,43 @@ def _set_slide_background(
             f"</p:bg>"
         )
         cSld.insert(0, etree.fromstring(bg_xml))
-        return
+        return override.custom_bg_color
 
-    # Priority 2: Per-slide uploaded image -> Priority 3: Global uploaded image -> Priority 4: Theme PNG
+    # Priority 2: Per-slide uploaded image
     custom_bytes = _decode_data_url_image(override.custom_bg_image if override else None)
-    if not custom_bytes and global_custom_bg_image:
+    if custom_bytes:
+        _, rId = slide.part.get_or_add_image_part(BytesIO(custom_bytes))
+        bg_xml = (
+            f'<p:bg xmlns:p="{P_NS}" xmlns:a="{A_NS}" xmlns:r="{R_NS}">'
+            f"<p:bgPr>"
+            f'<a:blipFill dpi="0" rotWithShape="1">'
+            f'<a:blip r:embed="{rId}"/>'
+            f"<a:stretch><a:fillRect/></a:stretch>"
+            f"</a:blipFill>"
+            f"<a:effectLst/>"
+            f"</p:bgPr>"
+            f"</p:bg>"
+        )
+        cSld.insert(0, etree.fromstring(bg_xml))
+        return None
+
+    # Priority 3: Global solid color (when slide did not explicitly override theme_id)
+    if (
+        not (override and override.theme_id)
+        and global_custom_bg_color
+        and global_custom_bg_color.startswith("#")
+    ):
+        hex_val = _hex_no_hash(global_custom_bg_color)
+        bg_xml = (
+            f'<p:bg xmlns:p="{P_NS}" xmlns:a="{A_NS}">'
+            f'<p:bgPr><a:solidFill><a:srgbClr val="{hex_val}"/></a:solidFill><a:effectLst/></p:bgPr>'
+            f"</p:bg>"
+        )
+        cSld.insert(0, etree.fromstring(bg_xml))
+        return global_custom_bg_color
+
+    # Priority 4: Global uploaded image (when slide did not explicitly override theme_id) -> Priority 5: Theme PNG
+    if not (override and override.theme_id) and global_custom_bg_image:
         custom_bytes = _decode_data_url_image(global_custom_bg_image)
 
     img_bytes = custom_bytes or render_slide_background(theme_id, variant)
@@ -458,6 +627,7 @@ def _set_slide_background(
         f"</p:bg>"
     )
     cSld.insert(0, etree.fromstring(bg_xml))
+    return None
 
 
 def _render_overlay_elements(
@@ -551,6 +721,7 @@ def _finalize_slide(
     default_transition: TransitionType,
     default_animation: AnimationType,
     trigger: AnimationTrigger,
+    default_speaker_notes: Optional[str] = None,
 ) -> None:
     """
     Applies per-slide font/formatting overrides, freeform overlays, native speaker notes,
@@ -599,11 +770,16 @@ def _finalize_slide(
     if override and override.elements:
         overlay_groups = _render_overlay_elements(slide, override.elements, font_family)
 
-    # Native PowerPoint Speaker Notes
-    if override and override.speaker_notes and override.speaker_notes.strip():
+    # Native PowerPoint Speaker Notes (user override takes priority over AI speaker notes / research suggestion)
+    final_notes = (
+        override.speaker_notes.strip()
+        if (override and override.speaker_notes and override.speaker_notes.strip())
+        else (default_speaker_notes.strip() if (default_speaker_notes and default_speaker_notes.strip()) else "")
+    )
+    if final_notes:
         notes_slide = slide.notes_slide
         if notes_slide.notes_text_frame is not None:
-            notes_slide.notes_text_frame.text = override.speaker_notes.strip()
+            notes_slide.notes_text_frame.text = final_notes
 
     # Transitions & Animations (per-slide override or global)
     trans: TransitionType = override.transition if (override and override.transition) else default_transition
@@ -770,44 +946,84 @@ def _add_highlight_callout(
     return box
 
 
+def _apply_block_offset(shape, block_offsets: Optional[dict], key: str) -> None:
+    """Applies a user's dragged (% of 16:9 slide) offset 1:1 to a PowerPoint shape."""
+    if not block_offsets or key not in block_offsets:
+        return
+    off = block_offsets[key]
+    dx = getattr(off, "dx", 0.0) or 0.0
+    dy = getattr(off, "dy", 0.0) or 0.0
+    if abs(dx) > 0.01:
+        shape.left = int(shape.left + PptxInches((dx / 100.0) * 13.333))
+    if abs(dy) > 0.01:
+        shape.top = int(shape.top + PptxInches((dy / 100.0) * 7.5))
+
+
 def _add_content_header(
     slide,
     theme: ThemeSpec,
     chapter_badge: str,
     title_text: str,
     summary_text: Optional[str],
+    is_data_placeholder: bool = False,
+    hidden_blocks: Optional[set] = None,
+    block_offsets: Optional[dict] = None,
+    badge_key: str = "sec_badge",
+    title_key: str = "sec_title",
 ) -> List[int]:
-    """Adds breadcrumb pill, bold section heading, and optional 1-line summary. Returns animated shape IDs."""
+    """Adds breadcrumb pill, optional placeholder badge, bold section heading, and optional 1-line summary."""
     ids: List[int] = []
+    hidden = hidden_blocks or set()
 
-    pill_w = min(5.4, max(1.8, len(chapter_badge) * 0.115 + 0.6))
-    pill = _add_pill(
-        slide,
-        left=0.65,
-        top=0.30,
-        width=pill_w,
-        height=0.36,
-        text=chapter_badge.upper(),
-        fill_hex=theme.badge_bg,
-        text_hex=theme.badge_text,
-        font_size=11.0,
-    )
-    ids.append(pill.shape_id)
+    if "sec_badge" not in hidden and "toc_badge" not in hidden and chapter_badge:
+        pill_w = min(5.4, max(1.8, len(chapter_badge) * 0.115 + 0.6))
+        pill = _add_pill(
+            slide,
+            left=0.65,
+            top=0.30,
+            width=pill_w,
+            height=0.36,
+            text=chapter_badge.upper(),
+            fill_hex=theme.badge_bg,
+            text_hex=theme.badge_text,
+            font_size=11.0,
+        )
+        _apply_block_offset(pill, block_offsets, badge_key)
+        ids.append(pill.shape_id)
 
-    title_box = slide.shapes.add_textbox(
-        PptxInches(0.65), PptxInches(0.72), PptxInches(12.0), PptxInches(0.70)
-    )
-    tf = title_box.text_frame
-    _set_tf_margins(tf, left=0, right=0, top=0, bottom=0)
-    p = tf.paragraphs[0]
-    p.text = title_text
-    p.font.name = "Segoe UI"
-    p.font.size = PptxPt(28 if len(title_text) < 46 else 24)
-    p.font.bold = True
-    p.font.color.rgb = _pptx_rgb(theme.primary if theme.is_dark else theme.text_primary)
-    ids.append(title_box.shape_id)
+    if is_data_placeholder and "sec_placeholder_badge" not in hidden:
+        ph_fill = "#78350F" if theme.is_dark else "#FEF3C7"
+        ph_text = "#FDE68A" if theme.is_dark else "#B45309"
+        ph_pill = _add_pill(
+            slide,
+            left=13.333 - 0.65 - 3.65,
+            top=0.30,
+            width=3.65,
+            height=0.36,
+            text="★ SLIDE MẪU • CẦN BỔ SUNG SỐ LIỆU",
+            fill_hex=ph_fill,
+            text_hex=ph_text,
+            font_size=10.5,
+        )
+        _apply_block_offset(ph_pill, block_offsets, "sec_placeholder_badge")
+        ids.append(ph_pill.shape_id)
 
-    if summary_text:
+    if "sec_title" not in hidden and "toc_title" not in hidden and title_text:
+        title_box = slide.shapes.add_textbox(
+            PptxInches(0.65), PptxInches(0.72), PptxInches(12.0), PptxInches(0.70)
+        )
+        tf = title_box.text_frame
+        _set_tf_margins(tf, left=0, right=0, top=0, bottom=0)
+        p = tf.paragraphs[0]
+        p.text = title_text
+        p.font.name = "Segoe UI"
+        p.font.size = PptxPt(28 if len(title_text) < 46 else 24)
+        p.font.bold = True
+        p.font.color.rgb = _pptx_rgb(theme.primary if theme.is_dark else theme.text_primary)
+        _apply_block_offset(title_box, block_offsets, title_key)
+        ids.append(title_box.shape_id)
+
+    if summary_text and "sec_summary" not in hidden:
         sum_box = slide.shapes.add_textbox(
             PptxInches(0.65), PptxInches(1.42), PptxInches(12.0), PptxInches(0.45)
         )
@@ -819,6 +1035,7 @@ def _add_content_header(
         ps.font.size = PptxPt(15.0)
         ps.font.italic = True
         ps.font.color.rgb = _pptx_rgb(theme.text_secondary)
+        _apply_block_offset(sum_box, block_offsets, "sec_summary")
         ids.append(sum_box.shape_id)
 
     return ids
@@ -1577,6 +1794,827 @@ def _render_bullets_layout(
     return groups
 
 
+def _format_section_speaker_notes(sec: SectionItem) -> Optional[str]:
+    """Combines AI speaker notes and Research Suggestion guidance into native PPTX Speaker Notes."""
+    parts: List[str] = []
+    if sec.speaker_notes and sec.speaker_notes.strip():
+        parts.append(f"[GHI CHÚ THUYẾT TRÌNH]\n{sec.speaker_notes.strip()}")
+    if sec.research_suggestion:
+        rs = sec.research_suggestion
+        rs_lines = ["[GỢI Ý TÌM SỐ LIỆU NGHIÊN CỨU]"]
+        if rs.missing_data:
+            rs_lines.append(f"• Số liệu cần bổ sung: {rs.missing_data}")
+        if rs.why_needed:
+            rs_lines.append(f"• Lý do cần dẫn chứng: {rs.why_needed}")
+        if rs.suggested_sources:
+            rs_lines.append("• Nguồn uy tín gợi ý: " + "; ".join(rs.suggested_sources))
+        if rs.search_queries:
+            rs_lines.append("• Từ khóa tìm kiếm:")
+            for q in rs.search_queries:
+                rs_lines.append(f"   - {q}")
+        if rs.how_to_fill:
+            rs_lines.append(f"• Cách điền vào slide: {rs.how_to_fill}")
+        parts.append("\n".join(rs_lines))
+    return "\n\n".join(parts) if parts else None
+
+
+def _add_research_suggestion_bar(
+    slide,
+    theme: ThemeSpec,
+    rs: ResearchSuggestion,
+    left: float,
+    top: float,
+    width: float,
+    height: float = 0.78,
+) -> List[int]:
+    """Adds a compact amber Research Suggestion callout bar at the bottom of a placeholder slide."""
+    fill = "#451A03" if theme.is_dark else "#FFFBEB"
+    border = "#F59E0B"
+    box = _add_rounded_card(slide, left, top, width, height, fill, border, border_pt=1.25, radius=0.14)
+    tf = box.text_frame
+    _set_tf_margins(tf, left=0.20, right=0.20, top=0.06, bottom=0.06)
+    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    p = tf.paragraphs[0]
+    p.line_spacing = 1.15
+
+    r1 = p.add_run()
+    r1.text = "GỢI Ý TÌM SỐ LIỆU:  "
+    r1.font.name = "Segoe UI"
+    r1.font.size = PptxPt(12.0)
+    r1.font.bold = True
+    r1.font.color.rgb = _pptx_rgb("#FCD34D" if theme.is_dark else "#B45309")
+
+    summary_parts = [rs.missing_data]
+    if rs.suggested_sources:
+        summary_parts.append(f"Nguồn: {', '.join(rs.suggested_sources[:2])}")
+    if rs.search_queries:
+        summary_parts.append(f'Tìm: "{rs.search_queries[0]}"')
+    r2 = p.add_run()
+    r2.text = _truncate_words("  •  ".join(summary_parts), 155)
+    r2.font.name = "Segoe UI"
+    r2.font.size = PptxPt(11.8)
+    r2.font.color.rgb = _pptx_rgb("#FEF3C7" if theme.is_dark else "#78350F")
+    return [box.shape_id]
+
+
+def _render_stats_kpi_layout(
+    slide,
+    theme: ThemeSpec,
+    sec: SectionItem,
+    content_top: float,
+) -> List[List[int]]:
+    """Renders 2-4 aligned Hero KPI metric cards with optional bottom research suggestion bar."""
+    metrics: List[KpiMetric] = list(sec.kpi_metrics or [])[:4]
+    if not metrics:
+        # Graceful fallback if user switched layout to stats_kpi without kpi_metrics yet
+        return _render_cards_layout(slide, theme, sec.items or [], content_top)
+
+    groups: List[List[int]] = []
+    margin_x = 0.65
+    total_w = 13.333 - 2 * margin_x
+    show_rs_bar = bool(sec.is_data_placeholder and sec.research_suggestion)
+    rs_bar_h = 0.78 if show_rs_bar else 0.0
+    avail_h = 6.82 - content_top - (rs_bar_h + 0.18 if show_rs_bar else 0.0)
+
+    cols = len(metrics)
+    gap_x = 0.28 if cols <= 3 else 0.22
+    card_w = (total_w - gap_x * (cols - 1)) / max(1, cols)
+    accent_cycle = [theme.primary, theme.secondary, theme.accent, theme.primary]
+
+    # Synchronize label heights across all KPI cards
+    label_pt = 17.5 if cols <= 3 else 15.5
+    desc_pt = 15.0 if cols <= 3 else 14.0
+    shared_label_h = _estimate_header_height(
+        [m.label for m in metrics],
+        avail_width_in=card_w - 0.52,
+        font_pt=label_pt,
+        min_h=0.52,
+    )
+
+    for idx, m in enumerate(metrics):
+        left = margin_x + idx * (card_w + gap_x)
+        acc = "#F59E0B" if sec.is_data_placeholder else accent_cycle[idx % len(accent_cycle)]
+        border_hex = "#F59E0B" if sec.is_data_placeholder else theme.card_border
+        card = _add_rounded_card(
+            slide,
+            left,
+            content_top,
+            card_w,
+            avail_h,
+            theme.card_bg,
+            border_hex,
+            border_pt=1.4 if sec.is_data_placeholder else 1.2,
+            radius=0.05,
+        )
+        strip = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE,
+            PptxInches(left + 0.16),
+            PptxInches(content_top + 0.02),
+            PptxInches(card_w - 0.32),
+            PptxInches(0.09),
+        )
+        strip.fill.solid()
+        strip.fill.fore_color.rgb = _pptx_rgb(acc)
+        strip.line.fill.background()
+
+        grp_ids = [card.shape_id, strip.shape_id]
+
+        # Optional trend pill at top
+        if m.trend and m.trend.strip():
+            tr_w = min(card_w - 0.50, max(1.15, len(m.trend.strip()) * 0.11 + 0.45))
+            tr_fill = "#78350F" if (sec.is_data_placeholder and theme.is_dark) else (
+                "#FEF3C7" if sec.is_data_placeholder else theme.badge_bg
+            )
+            tr_txt = "#FDE68A" if (sec.is_data_placeholder and theme.is_dark) else (
+                "#B45309" if sec.is_data_placeholder else theme.badge_text
+            )
+            tpill = _add_pill(
+                slide,
+                left=left + 0.24,
+                top=content_top + 0.24,
+                width=tr_w,
+                height=0.34,
+                text=m.trend.strip(),
+                fill_hex=tr_fill,
+                text_hex=tr_txt,
+                font_size=11.0,
+            )
+            grp_ids.append(tpill.shape_id)
+
+        # Hero KPI value
+        val_top = content_top + 0.72
+        val_h = 1.15
+        val_text = (m.value or "--").strip()
+        val_pt = 42.0 if len(val_text) <= 6 else (34.0 if len(val_text) <= 10 else 26.0)
+        if cols == 4:
+            val_pt = max(24.0, val_pt - 5.0)
+        vbox = slide.shapes.add_textbox(
+            PptxInches(left + 0.24),
+            PptxInches(val_top),
+            PptxInches(card_w - 0.48),
+            PptxInches(val_h),
+        )
+        tfv = vbox.text_frame
+        _set_tf_margins(tfv, left=0, right=0, top=0, bottom=0)
+        tfv.vertical_anchor = MSO_ANCHOR.MIDDLE
+        pv = tfv.paragraphs[0]
+        pv.text = val_text
+        pv.font.name = "Segoe UI"
+        pv.font.size = PptxPt(val_pt)
+        pv.font.bold = True
+        pv.font.color.rgb = _pptx_rgb(acc if not theme.is_dark else theme.accent)
+        grp_ids.append(vbox.shape_id)
+
+        # Synchronized divider
+        div_y = val_top + val_h + 0.08
+        divider = _add_card_header_divider(slide, theme, left + 0.24, div_y, card_w - 0.48)
+        grp_ids.append(divider.shape_id)
+
+        # Label (synchronized height across cards)
+        lbl_top = div_y + 0.16
+        lbox = slide.shapes.add_textbox(
+            PptxInches(left + 0.24),
+            PptxInches(lbl_top),
+            PptxInches(card_w - 0.48),
+            PptxInches(shared_label_h),
+        )
+        tfl = lbox.text_frame
+        _set_tf_margins(tfl, left=0, right=0, top=0, bottom=0)
+        tfl.vertical_anchor = MSO_ANCHOR.TOP
+        pl = tfl.paragraphs[0]
+        pl.text = (m.label or "").strip()
+        pl.font.name = "Segoe UI"
+        pl.font.size = PptxPt(label_pt)
+        pl.font.bold = True
+        pl.font.color.rgb = _pptx_rgb(theme.text_primary)
+        pl.line_spacing = 1.16
+        grp_ids.append(lbox.shape_id)
+
+        # Description
+        desc_top = lbl_top + shared_label_h + 0.12
+        desc_h = max(0.8, (content_top + avail_h) - desc_top - 0.22)
+        if m.description and m.description.strip():
+            dbox = slide.shapes.add_textbox(
+                PptxInches(left + 0.24),
+                PptxInches(desc_top),
+                PptxInches(card_w - 0.48),
+                PptxInches(desc_h),
+            )
+            tfd = dbox.text_frame
+            _set_tf_margins(tfd, left=0, right=0, top=0, bottom=0)
+            tfd.vertical_anchor = MSO_ANCHOR.TOP
+            pd = tfd.paragraphs[0]
+            pd.text = m.description.strip()
+            pd.font.name = "Segoe UI"
+            pd.font.size = PptxPt(desc_pt)
+            pd.font.color.rgb = _pptx_rgb(theme.text_secondary)
+            pd.line_spacing = 1.28
+            grp_ids.append(dbox.shape_id)
+
+        groups.append(grp_ids)
+
+    if show_rs_bar and sec.research_suggestion:
+        rs_ids = _add_research_suggestion_bar(
+            slide,
+            theme,
+            sec.research_suggestion,
+            left=margin_x,
+            top=content_top + avail_h + 0.16,
+            width=total_w,
+            height=rs_bar_h,
+        )
+        groups.append(rs_ids)
+
+    return groups
+
+
+def _render_chart_layout(
+    slide,
+    theme: ThemeSpec,
+    sec: SectionItem,
+    content_top: float,
+) -> List[List[int]]:
+    """
+    Renders a native editable PowerPoint Chart (Bar / Line / Pie) on the left ~61%
+    paired with structured Key Insights (and Research Suggestion callout if placeholder) on the right ~37%.
+    """
+    cd = sec.chart_data
+    if not cd or not cd.categories or not cd.series:
+        return _render_bullets_layout(slide, theme, sec.items or [], content_top)
+
+    groups: List[List[int]] = []
+    margin_x = 0.65
+    total_w = 13.333 - 2 * margin_x
+    avail_h = 6.82 - content_top
+
+    has_right_panel = bool(sec.items) or bool(sec.is_data_placeholder and sec.research_suggestion)
+    gap_x = 0.28
+    chart_card_w = (total_w - gap_x) * 0.615 if has_right_panel else total_w
+    right_w = total_w - chart_card_w - gap_x
+
+    # 1. Left Chart Container Card
+    border_hex = "#F59E0B" if sec.is_data_placeholder else theme.card_border
+    chart_card = _add_rounded_card(
+        slide,
+        margin_x,
+        content_top,
+        chart_card_w,
+        avail_h,
+        theme.card_bg,
+        border_hex,
+        border_pt=1.35 if sec.is_data_placeholder else 1.2,
+        radius=0.04,
+    )
+    chart_grp = [chart_card.shape_id]
+
+    chart_inner_top = content_top + 0.18
+    if cd.title:
+        title_str = cd.title.strip()
+        if cd.unit and cd.unit.strip():
+            title_str = f"{title_str} ({cd.unit.strip()})"
+        ct_box = slide.shapes.add_textbox(
+            PptxInches(margin_x + 0.24),
+            PptxInches(chart_inner_top),
+            PptxInches(chart_card_w - 0.48),
+            PptxInches(0.40),
+        )
+        tfct = ct_box.text_frame
+        _set_tf_margins(tfct, left=0, right=0, top=0, bottom=0)
+        pct = tfct.paragraphs[0]
+        pct.text = title_str
+        pct.font.name = "Segoe UI"
+        pct.font.size = PptxPt(14.5)
+        pct.font.bold = True
+        pct.font.color.rgb = _pptx_rgb(theme.text_primary)
+        chart_grp.append(ct_box.shape_id)
+        chart_inner_top += 0.42
+
+    source_h = 0.34 if cd.source_note else 0.12
+    chart_h = max(2.2, (content_top + avail_h) - chart_inner_top - source_h - 0.10)
+
+    # Build native CategoryChartData
+    chart_data = CategoryChartData()
+    cats = [str(c) for c in cd.categories]
+    chart_data.categories = cats
+
+    series_list = cd.series[:4]
+    if cd.chart_type == "pie":
+        series_list = series_list[:1]
+
+    for s in series_list:
+        vals = [float(v) for v in (s.values or [])]
+        while len(vals) < len(cats):
+            vals.append(0.0)
+        chart_data.add_series(s.name or "Dữ liệu", vals[: len(cats)])
+
+    xl_type_map = {
+        "bar": XL_CHART_TYPE.COLUMN_CLUSTERED,
+        "line": XL_CHART_TYPE.LINE_MARKERS,
+        "pie": XL_CHART_TYPE.PIE,
+    }
+    xl_type = xl_type_map.get(cd.chart_type, XL_CHART_TYPE.COLUMN_CLUSTERED)
+
+    graphic_frame = slide.shapes.add_chart(
+        xl_type,
+        PptxInches(margin_x + 0.18),
+        PptxInches(chart_inner_top),
+        PptxInches(chart_card_w - 0.36),
+        PptxInches(chart_h),
+        chart_data,
+    )
+    chart = graphic_frame.chart
+    chart.has_title = False
+    chart_grp.append(graphic_frame.shape_id)
+
+    palette = [theme.primary, theme.secondary, theme.accent, "#10B981", "#EC4899", "#8B5CF6"]
+    label_rgb = _pptx_rgb(theme.text_primary)
+    axis_rgb = _pptx_rgb(theme.text_secondary)
+
+    # Style series & plot
+    try:
+        plot = chart.plots[0]
+        plot.has_data_labels = True
+        dl = plot.data_labels
+        dl.show_value = True
+        dl.font.name = "Segoe UI"
+        dl.font.size = PptxPt(10.5)
+        dl.font.bold = True
+        dl.font.color.rgb = label_rgb
+        if cd.chart_type == "pie":
+            dl.show_percentage = True
+            dl.show_value = False
+            for p_idx, point in enumerate(plot.series[0].points):
+                point.format.fill.solid()
+                point.format.fill.fore_color.rgb = _pptx_rgb(palette[p_idx % len(palette)])
+        else:
+            for s_idx, series in enumerate(plot.series):
+                c_rgb = _pptx_rgb(palette[s_idx % len(palette)])
+                if cd.chart_type == "line":
+                    series.format.line.color.rgb = c_rgb
+                    series.format.line.width = PptxPt(2.5)
+                else:
+                    series.format.fill.solid()
+                    series.format.fill.fore_color.rgb = c_rgb
+    except Exception:
+        pass
+
+    # Legend & Axes
+    try:
+        show_legend = cd.chart_type == "pie" or len(series_list) > 1
+        chart.has_legend = show_legend
+        if show_legend:
+            chart.legend.position = XL_LEGEND_POSITION.BOTTOM
+            chart.legend.include_in_layout = False
+            chart.legend.font.name = "Segoe UI"
+            chart.legend.font.size = PptxPt(11.0)
+            chart.legend.font.color.rgb = label_rgb
+    except Exception:
+        pass
+
+    if cd.chart_type != "pie":
+        try:
+            cat_ax = chart.category_axis
+            cat_ax.tick_labels.font.name = "Segoe UI"
+            cat_ax.tick_labels.font.size = PptxPt(11.0)
+            cat_ax.tick_labels.font.color.rgb = axis_rgb
+            val_ax = chart.value_axis
+            val_ax.tick_labels.font.name = "Segoe UI"
+            val_ax.tick_labels.font.size = PptxPt(10.5)
+            val_ax.tick_labels.font.color.rgb = axis_rgb
+        except Exception:
+            pass
+
+    if cd.source_note:
+        src_box = slide.shapes.add_textbox(
+            PptxInches(margin_x + 0.24),
+            PptxInches(content_top + avail_h - 0.36),
+            PptxInches(chart_card_w - 0.48),
+            PptxInches(0.30),
+        )
+        tfs = src_box.text_frame
+        _set_tf_margins(tfs, left=0, right=0, top=0, bottom=0)
+        ps = tfs.paragraphs[0]
+        ps.text = cd.source_note.strip()
+        ps.font.name = "Segoe UI"
+        ps.font.size = PptxPt(10.5)
+        ps.font.italic = True
+        ps.font.color.rgb = _pptx_rgb(theme.text_secondary)
+        chart_grp.append(src_box.shape_id)
+
+    groups.append(chart_grp)
+
+    # 2. Right Key Insights & Suggestion Panel
+    if has_right_panel:
+        right_left = margin_x + chart_card_w + gap_x
+        right_card = _add_rounded_card(
+            slide,
+            right_left,
+            content_top,
+            right_w,
+            avail_h,
+            theme.card_bg,
+            theme.card_border,
+            border_pt=1.2,
+            radius=0.04,
+        )
+        right_grp = [right_card.shape_id]
+
+        hdr_pill = _add_pill(
+            slide,
+            left=right_left + 0.24,
+            top=content_top + 0.22,
+            width=min(right_w - 0.48, 2.75),
+            height=0.36,
+            text="PHÂN TÍCH & NHẬN ĐỊNH",
+            fill_hex=theme.badge_bg,
+            text_hex=theme.badge_text,
+            font_size=11.0,
+        )
+        right_grp.append(hdr_pill.shape_id)
+
+        show_rs_box = bool(sec.is_data_placeholder and sec.research_suggestion)
+        rs_h = 1.38 if show_rs_box else 0.0
+        body_top = content_top + 0.72
+        body_h = max(1.2, (content_top + avail_h) - body_top - (rs_h + 0.26 if show_rs_box else 0.22))
+
+        if sec.items:
+            ins_items = sec.items[:3]
+            t_pt, d_pt, lsp, pgap = _compute_adaptive_sizes(
+                ins_items, base_title=16.5, base_detail=14.5, per_item=False
+            )
+            tbox = slide.shapes.add_textbox(
+                PptxInches(right_left + 0.24),
+                PptxInches(body_top),
+                PptxInches(right_w - 0.48),
+                PptxInches(body_h),
+            )
+            tf = tbox.text_frame
+            _set_tf_margins(tf, left=0.02, right=0.02, top=0.02, bottom=0.02)
+            tf.vertical_anchor = MSO_ANCHOR.TOP
+            for idx, item in enumerate(ins_items):
+                _populate_item_text(
+                    tf,
+                    item,
+                    theme,
+                    title_pt=max(15.5, t_pt),
+                    detail_pt=max(14.0, d_pt),
+                    line_spacing=lsp,
+                    para_gap_pt=pgap,
+                    max_details=3,
+                    first_para_override=(idx == 0),
+                )
+            right_grp.append(tbox.shape_id)
+
+        if show_rs_box and sec.research_suggestion:
+            rs = sec.research_suggestion
+            rs_fill = "#451A03" if theme.is_dark else "#FFFBEB"
+            rs_box = _add_rounded_card(
+                slide,
+                right_left + 0.20,
+                content_top + avail_h - rs_h - 0.18,
+                right_w - 0.40,
+                rs_h,
+                rs_fill,
+                "#F59E0B",
+                border_pt=1.2,
+                radius=0.08,
+            )
+            tfr = rs_box.text_frame
+            _set_tf_margins(tfr, left=0.14, right=0.14, top=0.08, bottom=0.08)
+            tfr.vertical_anchor = MSO_ANCHOR.TOP
+            pr1 = tfr.paragraphs[0]
+            pr1.text = "★ GỢI Ý TÌM SỐ LIỆU THẬT"
+            pr1.font.name = "Segoe UI"
+            pr1.font.size = PptxPt(11.5)
+            pr1.font.bold = True
+            pr1.font.color.rgb = _pptx_rgb("#FCD34D" if theme.is_dark else "#B45309")
+
+            pr2 = tfr.add_paragraph()
+            pr2.space_before = PptxPt(4)
+            pr2.line_spacing = 1.18
+            hint_txt = rs.missing_data
+            if rs.suggested_sources:
+                hint_txt += f" — Nguồn: {', '.join(rs.suggested_sources[:2])}"
+            pr2.text = _truncate_words(hint_txt, 125)
+            pr2.font.name = "Segoe UI"
+            pr2.font.size = PptxPt(11.2)
+            pr2.font.color.rgb = _pptx_rgb("#FEF3C7" if theme.is_dark else "#78350F")
+            right_grp.append(rs_box.shape_id)
+
+        groups.append(right_grp)
+
+    return groups
+
+
+def _render_table_layout(
+    slide,
+    theme: ThemeSpec,
+    sec: SectionItem,
+    content_top: float,
+) -> List[List[int]]:
+    """Renders a clean, themed native PowerPoint Table with header row, zebra striping, and optional caption."""
+    td = sec.table_data
+    if not td or not td.headers or not td.rows:
+        return _render_bullets_layout(slide, theme, sec.items or [], content_top)
+
+    groups: List[List[int]] = []
+    margin_x = 0.65
+    total_w = 13.333 - 2 * margin_x
+    show_rs_bar = bool(sec.is_data_placeholder and sec.research_suggestion)
+    rs_h = 0.76 if show_rs_bar else 0.0
+    cap_h = 0.36 if td.caption else 0.0
+    avail_h = 6.82 - content_top - (cap_h + 0.10 if td.caption else 0.0) - (rs_h + 0.14 if show_rs_bar else 0.0)
+
+    headers = td.headers[:6]
+    n_cols = len(headers)
+    rows_data = td.rows[:7]
+    n_rows = 1 + len(rows_data)
+
+    # Calculate comfortable table height (don't over-stretch if only 2-3 rows)
+    row_h_pref = 0.68 if n_rows <= 4 else (0.58 if n_rows <= 6 else 0.50)
+    table_h = min(avail_h, max(2.2, n_rows * row_h_pref + 0.12))
+
+    tbl_shape = slide.shapes.add_table(
+        n_rows,
+        n_cols,
+        PptxInches(margin_x),
+        PptxInches(content_top),
+        PptxInches(total_w),
+        PptxInches(table_h),
+    )
+    table = tbl_shape.table
+
+    # Proportional column widths based on max text length per column
+    col_weights: List[float] = []
+    for c in range(n_cols):
+        max_len = max(
+            [len(str(headers[c]))]
+            + [len(str(r[c])) if c < len(r) else 0 for r in rows_data]
+        )
+        col_weights.append(max(10.0, min(42.0, float(max_len))))
+    total_wt = sum(col_weights) or 1.0
+    for c, wt in enumerate(col_weights):
+        table.columns[c].width = PptxInches(total_w * (wt / total_wt))
+
+    header_pt = 14.5 if n_cols <= 4 else 13.0
+    cell_pt = 14.0 if (n_rows <= 5 and n_cols <= 4) else 12.8
+    alt_bg = "#1E293B" if theme.is_dark else theme.badge_bg
+
+    # Style Header Row (auto-contrast on bright dark-mode primaries like #38BDF8)
+    hdr_txt_rgb = PptxRGBColor(15, 23, 42) if _is_light_hex(theme.primary) else PptxRGBColor(255, 255, 255)
+    for c, h_text in enumerate(headers):
+        cell = table.cell(0, c)
+        cell.fill.solid()
+        cell.fill.fore_color.rgb = _pptx_rgb(theme.primary)
+        cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+        cell.margin_left = PptxInches(0.14)
+        cell.margin_right = PptxInches(0.14)
+        cell.margin_top = PptxInches(0.08)
+        cell.margin_bottom = PptxInches(0.08)
+        tf = cell.text_frame
+        tf.word_wrap = True
+        p = tf.paragraphs[0]
+        p.text = str(h_text).strip()
+        p.font.name = "Segoe UI"
+        p.font.size = PptxPt(header_pt)
+        p.font.bold = True
+        p.font.color.rgb = hdr_txt_rgb
+
+    # Style Body Rows
+    for r_idx, row in enumerate(rows_data):
+        bg_hex = alt_bg if (r_idx % 2 == 1) else theme.card_bg
+        for c in range(n_cols):
+            val = str(row[c]).strip() if c < len(row) else ""
+            cell = table.cell(r_idx + 1, c)
+            cell.fill.solid()
+            cell.fill.fore_color.rgb = _pptx_rgb(bg_hex)
+            cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+            cell.margin_left = PptxInches(0.14)
+            cell.margin_right = PptxInches(0.14)
+            cell.margin_top = PptxInches(0.06)
+            cell.margin_bottom = PptxInches(0.06)
+            tf = cell.text_frame
+            tf.word_wrap = True
+            p = tf.paragraphs[0]
+            p.text = val
+            p.line_spacing = 1.18
+            p.font.name = "Segoe UI"
+            p.font.size = PptxPt(cell_pt)
+            p.font.bold = c == 0
+            p.font.color.rgb = _pptx_rgb(
+                (theme.accent if theme.is_dark else theme.primary) if c == 0 else theme.text_primary
+            )
+
+    groups.append([tbl_shape.shape_id])
+
+    cur_y = content_top + table_h + 0.12
+    if td.caption:
+        cap_box = slide.shapes.add_textbox(
+            PptxInches(margin_x),
+            PptxInches(cur_y),
+            PptxInches(total_w),
+            PptxInches(cap_h),
+        )
+        tfc = cap_box.text_frame
+        _set_tf_margins(tfc, left=0.04, right=0.04, top=0, bottom=0)
+        pc = tfc.paragraphs[0]
+        pc.text = td.caption.strip()
+        pc.font.name = "Segoe UI"
+        pc.font.size = PptxPt(12.0)
+        pc.font.italic = True
+        pc.font.color.rgb = _pptx_rgb(theme.text_secondary)
+        groups.append([cap_box.shape_id])
+        cur_y += cap_h + 0.08
+
+    if show_rs_bar and sec.research_suggestion:
+        rs_ids = _add_research_suggestion_bar(
+            slide,
+            theme,
+            sec.research_suggestion,
+            left=margin_x,
+            top=min(6.82 - rs_h, cur_y),
+            width=total_w,
+            height=rs_h,
+        )
+        groups.append(rs_ids)
+
+    return groups
+
+
+def _render_timeline_layout(
+    slide,
+    theme: ThemeSpec,
+    items: List[SubItem],
+    content_top: float,
+) -> List[List[int]]:
+    """Renders a horizontal progression timeline (2-5 milestones) with synced card headers."""
+    if not items:
+        return []
+    milestones = items[:5]
+    n = len(milestones)
+    groups: List[List[int]] = []
+
+    margin_x = 0.65
+    total_w = 13.333 - 2 * margin_x
+    gap_x = 0.24 if n <= 4 else 0.18
+    card_w = (total_w - gap_x * (n - 1)) / max(1, n)
+    accent_cycle = [theme.primary, theme.secondary, theme.accent]
+
+    # Horizontal spine connecting all milestone nodes
+    node_h = 0.44
+    node_top = content_top + 0.08
+    spine_y = node_top + node_h / 2 - 0.025
+    if n > 1:
+        spine_left = margin_x + card_w / 2
+        spine_w = total_w - card_w
+        spine = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE,
+            PptxInches(spine_left),
+            PptxInches(spine_y),
+            PptxInches(spine_w),
+            PptxInches(0.05),
+        )
+        spine.fill.solid()
+        spine.fill.fore_color.rgb = _pptx_rgb(theme.card_border)
+        spine.line.fill.background()
+        groups.append([spine.shape_id])
+
+    card_top = node_top + node_h + 0.28
+    card_h = 6.82 - card_top
+
+    base_t = 18.0 if n <= 3 else (16.5 if n == 4 else 15.5)
+    base_d = 15.5 if n <= 3 else (14.2 if n == 4 else 13.8)
+    title_pt, detail_pt, line_sp, para_gap = _compute_adaptive_sizes(
+        milestones, base_title=base_t, base_detail=base_d, per_item=True
+    )
+    shared_hdr_h = _estimate_header_height(
+        [it.title for it in milestones],
+        avail_width_in=card_w - 0.44,
+        font_pt=title_pt,
+        min_h=0.52,
+    )
+
+    for idx, item in enumerate(milestones):
+        left = margin_x + idx * (card_w + gap_x)
+        acc = accent_cycle[idx % len(accent_cycle)]
+        node_lbl = (item.label or f"GĐ {idx + 1}").strip()
+        pill_w = min(card_w - 0.16, max(1.15, len(node_lbl) * 0.115 + 0.45))
+        pill_left = left + (card_w - pill_w) / 2
+
+        node = _add_pill(
+            slide,
+            left=pill_left,
+            top=node_top,
+            width=pill_w,
+            height=node_h,
+            text=node_lbl.upper(),
+            fill_hex=acc,
+            text_hex="#FFFFFF",
+            font_size=12.0,
+        )
+        tick = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE,
+            PptxInches(left + card_w / 2 - 0.02),
+            PptxInches(node_top + node_h),
+            PptxInches(0.04),
+            PptxInches(0.28),
+        )
+        tick.fill.solid()
+        tick.fill.fore_color.rgb = _pptx_rgb(acc)
+        tick.line.fill.background()
+
+        card = _add_rounded_card(
+            slide, left, card_top, card_w, card_h, theme.card_bg, theme.card_border, border_pt=1.2, radius=0.05
+        )
+        strip = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE,
+            PptxInches(left + 0.14),
+            PptxInches(card_top + 0.02),
+            PptxInches(card_w - 0.28),
+            PptxInches(0.08),
+        )
+        strip.fill.solid()
+        strip.fill.fore_color.rgb = _pptx_rgb(acc)
+        strip.line.fill.background()
+
+        title_top = card_top + 0.24
+        t_title = slide.shapes.add_textbox(
+            PptxInches(left + 0.20),
+            PptxInches(title_top),
+            PptxInches(card_w - 0.40),
+            PptxInches(shared_hdr_h),
+        )
+        tft = t_title.text_frame
+        _set_tf_margins(tft, left=0, right=0, top=0, bottom=0)
+        tft.vertical_anchor = MSO_ANCHOR.TOP
+        pt_it = tft.paragraphs[0]
+        pt_it.text = (item.title or "").strip()
+        pt_it.font.name = "Segoe UI"
+        pt_it.font.size = PptxPt(title_pt)
+        pt_it.font.bold = True
+        pt_it.font.color.rgb = _pptx_rgb(theme.text_primary)
+        pt_it.line_spacing = 1.15
+
+        div_y = title_top + shared_hdr_h + 0.12
+        divider = _add_card_header_divider(slide, theme, left + 0.20, div_y, card_w - 0.40)
+
+        body_top = div_y + 0.16
+        body_h = max(0.8, (card_top + card_h) - body_top - 0.22)
+        t_body = slide.shapes.add_textbox(
+            PptxInches(left + 0.20),
+            PptxInches(body_top),
+            PptxInches(card_w - 0.40),
+            PptxInches(body_h),
+        )
+        tfb = t_body.text_frame
+        _set_tf_margins(tfb, left=0.02, right=0.02, top=0.02, bottom=0.02)
+        tfb.vertical_anchor = MSO_ANCHOR.TOP
+        first_d = True
+        for det in (item.details or [])[:4]:
+            clean_det = re.sub(r"^[•\-\*\s]+", "", det.strip()).strip()
+            if not clean_det:
+                continue
+            pd = tfb.paragraphs[0] if first_d else tfb.add_paragraph()
+            pd.space_before = PptxPt(0 if first_d else para_gap * 0.7)
+            pd.space_after = PptxPt(para_gap * 0.3)
+            pd.line_spacing = line_sp
+            first_d = False
+            rb = pd.add_run()
+            rb.text = "▸ "
+            rb.font.name = "Segoe UI"
+            rb.font.size = PptxPt(detail_pt)
+            rb.font.bold = True
+            rb.font.color.rgb = _pptx_rgb(theme.secondary)
+            rd = pd.add_run()
+            rd.text = clean_det
+            rd.font.name = "Segoe UI"
+            rd.font.size = PptxPt(detail_pt)
+            rd.font.color.rgb = _pptx_rgb(theme.text_secondary if theme.is_dark else theme.text_primary)
+
+        if item.highlight and item.highlight.strip():
+            ph = tfb.paragraphs[0] if first_d else tfb.add_paragraph()
+            ph.space_before = PptxPt(8)
+            ph.line_spacing = 1.2
+            rh = ph.add_run()
+            rh.text = f"★ {item.highlight.strip()}"
+            rh.font.name = "Segoe UI"
+            rh.font.size = PptxPt(max(13.0, detail_pt - 0.8))
+            rh.font.bold = True
+            rh.font.color.rgb = _pptx_rgb(theme.accent if theme.is_dark else theme.primary)
+
+        groups.append([
+            node.shape_id,
+            tick.shape_id,
+            card.shape_id,
+            strip.shape_id,
+            t_title.shape_id,
+            divider.shape_id,
+            t_body.shape_id,
+        ])
+
+    return groups
+
+
 def _estimate_item_visual_lines(item: SubItem, chars_per_line: int = 44) -> int:
     """Estimates visual line height of a SubItem on a 16:9 slide."""
     import math
@@ -1619,6 +2657,10 @@ def _chunk_items_for_layout(items: List[SubItem], layout: LayoutType) -> List[Li
     Splits items across slides based on BOTH item count AND real visual line/character weight
     so text stays large (>= 14pt body), airy, and readable without ever cramping a slide.
     """
+    # Visual data slides (chart / table / stats_kpi) always render as a single self-contained slide
+    if layout in ("chart", "table", "stats_kpi"):
+        return [list(items or [])[:4]]
+
     if not items:
         return [[]]
 
@@ -1626,6 +2668,7 @@ def _chunk_items_for_layout(items: List[SubItem], layout: LayoutType) -> List[Li
     budgets = {
         "cards": (4, 16, 34, 4),
         "numbered_steps": (6, 15, 48, 3),
+        "timeline": (5, 18, 28, 4),
         "comparison": (2, 16, 40, 5),
         "two_columns": (4, 14, 40, 5),
         "highlight": (2, 12, 42, 4),
@@ -1721,48 +2764,65 @@ def generate_ppt(data: LessonPlan) -> bytes:
     # ==========================================
     slide_index += 1
     ov_cover, theme = resolve_slide_ctx("cover")
+    cover_hidden = set(ov_cover.hidden_blocks or []) if ov_cover else set()
+    cover_ctext = (ov_cover.custom_texts or {}) if ov_cover else {}
+    cover_offs = (ov_cover.block_offsets or {}) if ov_cover else {}
     s_cover = prs.slides.add_slide(blank_layout)
-    _set_slide_background(s_cover, theme.id, "cover", ov_cover, style.custom_bg_image)
+    cover_solid = _set_slide_background(
+        s_cover, theme.id, "cover", ov_cover, style.custom_bg_image, style.custom_bg_color
+    )
+    cover_txt_hex = "#0F172A" if _is_light_hex(cover_solid) else theme.cover_text
+    cover_muted_hex = "#475569" if _is_light_hex(cover_solid) else theme.cover_muted
 
     cover_groups: List[List[int]] = []
 
-    badge_text = (data.subject or "BÀI GIẢNG THUYẾT TRÌNH").upper()
-    badge_w = min(5.4, max(3.0, len(badge_text) * 0.14 + 0.7))
-    cover_badge = _add_pill(
-        s_cover,
-        left=0.95,
-        top=1.05,
-        width=badge_w,
-        height=0.50,
-        text=badge_text,
-        fill_hex=theme.accent,
-        text_hex="#0F172A" if theme.accent in ("#F59E0B", "#EAB308", "#34D399", "#22D3EE") else "#FFFFFF",
-        font_size=13.0,
-    )
-    cover_groups.append([cover_badge.shape_id])
+    if "cover_badge" not in cover_hidden:
+        badge_text = (data.subject or "BÀI GIẢNG THUYẾT TRÌNH").upper()
+        badge_w = min(5.4, max(3.0, len(badge_text) * 0.14 + 0.7))
+        cover_badge = _add_pill(
+            s_cover,
+            left=0.95,
+            top=1.05,
+            width=badge_w,
+            height=0.50,
+            text=badge_text,
+            fill_hex=theme.accent,
+            text_hex="#0F172A" if theme.accent in ("#F59E0B", "#EAB308", "#34D399", "#22D3EE") else "#FFFFFF",
+            font_size=13.0,
+        )
+        _apply_block_offset(cover_badge, cover_offs, "cover_badge")
+        cover_groups.append([cover_badge.shape_id])
 
-    title_box = s_cover.shapes.add_textbox(
-        PptxInches(0.95), PptxInches(1.85), PptxInches(11.0), PptxInches(2.15)
-    )
-    tft = title_box.text_frame
-    _set_tf_margins(tft, left=0, right=0, top=0, bottom=0)
-    pt = tft.paragraphs[0]
-    pt.text = doc_title
-    pt.font.name = "Segoe UI"
-    pt.font.size = PptxPt(46 if len(doc_title) <= 34 else 38)
-    pt.font.bold = True
-    pt.font.color.rgb = _pptx_rgb(theme.cover_text)
-    pt.line_spacing = 1.15
+    title_grp: List[int] = []
+    if "cover_title" not in cover_hidden:
+        title_box = s_cover.shapes.add_textbox(
+            PptxInches(0.95), PptxInches(1.85), PptxInches(11.0), PptxInches(2.15)
+        )
+        tft = title_box.text_frame
+        _set_tf_margins(tft, left=0, right=0, top=0, bottom=0)
+        pt = tft.paragraphs[0]
+        pt.text = doc_title
+        pt.font.name = "Segoe UI"
+        pt.font.size = PptxPt(46 if len(doc_title) <= 34 else 38)
+        pt.font.bold = True
+        pt.font.color.rgb = _pptx_rgb(cover_txt_hex)
+        pt.line_spacing = 1.15
+        _apply_block_offset(title_box, cover_offs, "cover_title")
+        title_grp.append(title_box.shape_id)
 
-    accent_rule = s_cover.shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, PptxInches(0.95), PptxInches(4.12), PptxInches(2.1), PptxInches(0.10)
-    )
-    accent_rule.fill.solid()
-    accent_rule.fill.fore_color.rgb = _pptx_rgb(theme.accent)
-    accent_rule.line.fill.background()
-    cover_groups.append([title_box.shape_id, accent_rule.shape_id])
+    if "cover_divider" not in cover_hidden:
+        accent_rule = s_cover.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE, PptxInches(0.95), PptxInches(4.12), PptxInches(2.1), PptxInches(0.10)
+        )
+        accent_rule.fill.solid()
+        accent_rule.fill.fore_color.rgb = _pptx_rgb(theme.accent)
+        accent_rule.line.fill.background()
+        _apply_block_offset(accent_rule, cover_offs, "cover_divider")
+        title_grp.append(accent_rule.shape_id)
+    if title_grp:
+        cover_groups.append(title_grp)
 
-    if data.subtitle:
+    if data.subtitle and "cover_subtitle" not in cover_hidden:
         sub_box = s_cover.shapes.add_textbox(
             PptxInches(0.95), PptxInches(4.42), PptxInches(10.6), PptxInches(0.85)
         )
@@ -1772,29 +2832,48 @@ def generate_ppt(data: LessonPlan) -> bytes:
         ps.text = data.subtitle
         ps.font.name = "Segoe UI"
         ps.font.size = PptxPt(21)
-        ps.font.color.rgb = _pptx_rgb(theme.cover_muted)
+        ps.font.color.rgb = _pptx_rgb(cover_muted_hex)
+        _apply_block_offset(sub_box, cover_offs, "cover_subtitle")
         cover_groups.append([sub_box.shape_id])
 
-    meta_box = s_cover.shapes.add_textbox(
-        PptxInches(0.95), PptxInches(5.60), PptxInches(11.0), PptxInches(1.15)
-    )
-    tfm = meta_box.text_frame
-    _set_tf_margins(tfm, left=0, right=0, top=0, bottom=0)
-    pm1 = tfm.paragraphs[0]
-    pm1.text = f"Người trình bày:  {data.teacher_name or 'Giáo viên / Giảng viên'}"
-    pm1.font.name = "Segoe UI"
-    pm1.font.size = PptxPt(18.5)
-    pm1.font.bold = True
-    pm1.font.color.rgb = _pptx_rgb(theme.cover_text)
+    meta_grp: List[int] = []
+    if "cover_teacher" not in cover_hidden:
+        teacher_box = s_cover.shapes.add_textbox(
+            PptxInches(0.95), PptxInches(5.60), PptxInches(11.0), PptxInches(0.55)
+        )
+        tfm1 = teacher_box.text_frame
+        _set_tf_margins(tfm1, left=0, right=0, top=0, bottom=0)
+        pm1 = tfm1.paragraphs[0]
+        pm1.text = cover_ctext.get(
+            "cover_teacher",
+            f"Người trình bày:  {data.teacher_name or 'Giáo viên / Giảng viên'}",
+        )
+        pm1.font.name = "Segoe UI"
+        pm1.font.size = PptxPt(18.5)
+        pm1.font.bold = True
+        pm1.font.color.rgb = _pptx_rgb(cover_txt_hex)
+        _apply_block_offset(teacher_box, cover_offs, "cover_teacher")
+        meta_grp.append(teacher_box.shape_id)
 
-    pm2 = tfm.add_paragraph()
-    pm2.space_before = PptxPt(7)
-    sec_total = sum(len(c.sections) for c in chapters)
-    pm2.text = f"{len(chapters)} Chương  •  {sec_total} Mục nội dung chính"
-    pm2.font.name = "Segoe UI"
-    pm2.font.size = PptxPt(15.5)
-    pm2.font.color.rgb = _pptx_rgb(theme.cover_muted)
-    cover_groups.append([meta_box.shape_id])
+    if "cover_stats" not in cover_hidden:
+        stats_box = s_cover.shapes.add_textbox(
+            PptxInches(0.95), PptxInches(6.18), PptxInches(11.0), PptxInches(0.50)
+        )
+        tfm2 = stats_box.text_frame
+        _set_tf_margins(tfm2, left=0, right=0, top=0, bottom=0)
+        pm2 = tfm2.paragraphs[0]
+        sec_total = sum(len(c.sections) for c in chapters)
+        pm2.text = cover_ctext.get(
+            "cover_stats",
+            f"{len(chapters)} Chương  •  {sec_total} Mục nội dung chính",
+        )
+        pm2.font.name = "Segoe UI"
+        pm2.font.size = PptxPt(15.5)
+        pm2.font.color.rgb = _pptx_rgb(cover_muted_hex)
+        _apply_block_offset(stats_box, cover_offs, "cover_stats")
+        meta_grp.append(stats_box.shape_id)
+    if meta_grp:
+        cover_groups.append(meta_grp)
 
     _finalize_slide(s_cover, ov_cover, global_font, cover_groups, style.transition, style.animation, "auto")
 
@@ -1804,18 +2883,28 @@ def generate_ppt(data: LessonPlan) -> bytes:
     if style.include_toc and chapters:
         slide_index += 1
         ov_toc, theme = resolve_slide_ctx("toc")
+        toc_hidden = set(ov_toc.hidden_blocks or []) if ov_toc else set()
+        toc_ctext = (ov_toc.custom_texts or {}) if ov_toc else {}
+        toc_offs = (ov_toc.block_offsets or {}) if ov_toc else {}
         s_toc = prs.slides.add_slide(blank_layout)
-        _set_slide_background(s_toc, theme.id, "content", ov_toc, style.custom_bg_image)
+        _set_slide_background(
+            s_toc, theme.id, "content", ov_toc, style.custom_bg_image, style.custom_bg_color
+        )
         toc_groups: List[List[int]] = []
 
         hdr_ids = _add_content_header(
             s_toc,
             theme,
-            chapter_badge="TỔNG QUAN",
-            title_text="Mục Lục Nội Dung Bài Giảng",
+            chapter_badge=toc_ctext.get("toc_badge", "TỔNG QUAN"),
+            title_text=toc_ctext.get("toc_title", "Mục Lục Nội Dung Bài Giảng"),
             summary_text=None,
+            hidden_blocks=toc_hidden,
+            block_offsets=toc_offs,
+            badge_key="toc_badge",
+            title_key="toc_title",
         )
-        toc_groups.append(hdr_ids)
+        if hdr_ids:
+            toc_groups.append(hdr_ids)
 
         visible_ch = chapters[:6]
         total_ch = len(visible_ch)
@@ -1956,38 +3045,48 @@ def generate_ppt(data: LessonPlan) -> bytes:
         if style.include_chapter_dividers:
             slide_index += 1
             ov_div, theme = resolve_slide_ctx(f"div-{ch_idx}")
+            div_hidden = set(ov_div.hidden_blocks or []) if ov_div else set()
+            div_offs = (ov_div.block_offsets or {}) if ov_div else {}
             s_div = prs.slides.add_slide(blank_layout)
-            _set_slide_background(s_div, theme.id, "divider", ov_div, style.custom_bg_image)
+            div_solid = _set_slide_background(
+                s_div, theme.id, "divider", ov_div, style.custom_bg_image, style.custom_bg_color
+            )
+            div_txt_hex = "#0F172A" if _is_light_hex(div_solid) else theme.cover_text
+            div_muted_hex = "#475569" if _is_light_hex(div_solid) else theme.cover_muted
             div_groups: List[List[int]] = []
 
-            lbl_pill = _add_pill(
-                s_div,
-                left=0.95,
-                top=1.15,
-                width=2.6,
-                height=0.54,
-                text=ch_label.upper(),
-                fill_hex=theme.accent,
-                text_hex="#0F172A" if theme.accent in ("#F59E0B", "#EAB308", "#34D399", "#22D3EE") else "#FFFFFF",
-                font_size=15,
-            )
-            div_groups.append([lbl_pill.shape_id])
+            if "div_badge" not in div_hidden:
+                lbl_pill = _add_pill(
+                    s_div,
+                    left=0.95,
+                    top=1.15,
+                    width=2.6,
+                    height=0.54,
+                    text=ch_label.upper(),
+                    fill_hex=theme.accent,
+                    text_hex="#0F172A" if theme.accent in ("#F59E0B", "#EAB308", "#34D399", "#22D3EE") else "#FFFFFF",
+                    font_size=15,
+                )
+                _apply_block_offset(lbl_pill, div_offs, "div_badge")
+                div_groups.append([lbl_pill.shape_id])
 
-            ch_title_box = s_div.shapes.add_textbox(
-                PptxInches(0.95), PptxInches(1.88), PptxInches(11.2), PptxInches(1.75)
-            )
-            tfc = ch_title_box.text_frame
-            _set_tf_margins(tfc, left=0, right=0, top=0, bottom=0)
-            pc = tfc.paragraphs[0]
-            pc.text = ch.title
-            pc.font.name = "Segoe UI"
-            pc.font.size = PptxPt(44 if len(ch.title) < 38 else 36)
-            pc.font.bold = True
-            pc.font.color.rgb = _pptx_rgb(theme.cover_text)
-            pc.line_spacing = 1.15
-            div_groups.append([ch_title_box.shape_id])
+            if "div_title" not in div_hidden:
+                ch_title_box = s_div.shapes.add_textbox(
+                    PptxInches(0.95), PptxInches(1.88), PptxInches(11.2), PptxInches(1.75)
+                )
+                tfc = ch_title_box.text_frame
+                _set_tf_margins(tfc, left=0, right=0, top=0, bottom=0)
+                pc = tfc.paragraphs[0]
+                pc.text = ch.title
+                pc.font.name = "Segoe UI"
+                pc.font.size = PptxPt(44 if len(ch.title) < 38 else 36)
+                pc.font.bold = True
+                pc.font.color.rgb = _pptx_rgb(div_txt_hex)
+                pc.line_spacing = 1.15
+                _apply_block_offset(ch_title_box, div_offs, "div_title")
+                div_groups.append([ch_title_box.shape_id])
 
-            if ch.overview:
+            if ch.overview and "div_overview" not in div_hidden:
                 ov_box = s_div.shapes.add_textbox(
                     PptxInches(0.95), PptxInches(3.75), PptxInches(10.8), PptxInches(0.95)
                 )
@@ -1997,11 +3096,12 @@ def generate_ppt(data: LessonPlan) -> bytes:
                 po.text = ch.overview
                 po.font.name = "Segoe UI"
                 po.font.size = PptxPt(19.5)
-                po.font.color.rgb = _pptx_rgb(theme.cover_muted)
+                po.font.color.rgb = _pptx_rgb(div_muted_hex)
                 po.line_spacing = 1.25
+                _apply_block_offset(ov_box, div_offs, "div_overview")
                 div_groups.append([ov_box.shape_id])
 
-            if ch.sections:
+            if ch.sections and "div_sections" not in div_hidden:
                 sec_list_box = s_div.shapes.add_textbox(
                     PptxInches(0.95), PptxInches(4.92), PptxInches(11.2), PptxInches(1.95)
                 )
@@ -2021,7 +3121,8 @@ def generate_ppt(data: LessonPlan) -> bytes:
                     r_txt.font.name = "Segoe UI"
                     r_txt.font.size = PptxPt(18)
                     r_txt.font.bold = True
-                    r_txt.font.color.rgb = _pptx_rgb(theme.cover_text)
+                    r_txt.font.color.rgb = _pptx_rgb(div_txt_hex)
+                _apply_block_offset(sec_list_box, div_offs, "div_sections")
                 div_groups.append([sec_list_box.shape_id])
 
             _finalize_slide(s_div, ov_div, global_font, div_groups, style.transition, style.animation, "auto")
@@ -2035,8 +3136,13 @@ def generate_ppt(data: LessonPlan) -> bytes:
             for chunk_idx, chunk_items in enumerate(chunks):
                 slide_index += 1
                 ov_sec, theme = resolve_slide_ctx(f"sec-{ch_idx}-{sec_idx}-{chunk_idx}")
+                sec_hidden = set(ov_sec.hidden_blocks or []) if ov_sec else set()
+                sec_ctext = (ov_sec.custom_texts or {}) if ov_sec else {}
+                sec_offs = (ov_sec.block_offsets or {}) if ov_sec else {}
                 s_sec = prs.slides.add_slide(blank_layout)
-                _set_slide_background(s_sec, theme.id, "content", ov_sec, style.custom_bg_image)
+                _set_slide_background(
+                    s_sec, theme.id, "content", ov_sec, style.custom_bg_image, style.custom_bg_color
+                )
 
                 slide_title = (
                     f"{sec_title_base} ({chunk_idx + 1}/{len(chunks)})"
@@ -2046,14 +3152,25 @@ def generate_ppt(data: LessonPlan) -> bytes:
                 header_ids = _add_content_header(
                     s_sec,
                     theme,
-                    chapter_badge=f"{ch_label} • {_truncate_words(ch.title, 34)}",
+                    chapter_badge=sec_ctext.get("sec_badge", f"{ch_label} • {_truncate_words(ch.title, 34)}"),
                     title_text=slide_title,
                     summary_text=sec.summary if chunk_idx == 0 else None,
+                    is_data_placeholder=bool(sec.is_data_placeholder),
+                    hidden_blocks=sec_hidden,
+                    block_offsets=sec_offs,
                 )
 
-                content_top = 2.02 if (sec.summary and chunk_idx == 0) else 1.60
+                content_top = 2.02 if (sec.summary and chunk_idx == 0 and "sec_summary" not in sec_hidden) else 1.60
 
-                if resolved_layout == "cards":
+                if resolved_layout == "stats_kpi":
+                    body_groups = _render_stats_kpi_layout(s_sec, theme, sec, content_top)
+                elif resolved_layout == "chart":
+                    body_groups = _render_chart_layout(s_sec, theme, sec, content_top)
+                elif resolved_layout == "table":
+                    body_groups = _render_table_layout(s_sec, theme, sec, content_top)
+                elif resolved_layout == "timeline":
+                    body_groups = _render_timeline_layout(s_sec, theme, chunk_items, content_top)
+                elif resolved_layout == "cards":
                     body_groups = _render_cards_layout(s_sec, theme, chunk_items, content_top)
                 elif resolved_layout == "numbered_steps":
                     body_groups = _render_numbered_steps_layout(s_sec, theme, chunk_items, content_top)
@@ -2068,7 +3185,17 @@ def generate_ppt(data: LessonPlan) -> bytes:
 
                 all_groups = [header_ids] + body_groups
                 _add_footer(s_sec, theme, doc_title, slide_index, total_slides)
-                _finalize_slide(s_sec, ov_sec, global_font, all_groups, style.transition, style.animation, style.animation_trigger)
+                default_notes = _format_section_speaker_notes(sec) if chunk_idx == 0 else None
+                _finalize_slide(
+                    s_sec,
+                    ov_sec,
+                    global_font,
+                    all_groups,
+                    style.transition,
+                    style.animation,
+                    style.animation_trigger,
+                    default_speaker_notes=default_notes,
+                )
 
     # ==========================================
     # 4. CLOSING / THANK YOU SLIDE
@@ -2076,54 +3203,79 @@ def generate_ppt(data: LessonPlan) -> bytes:
     if style.include_closing:
         slide_index += 1
         ov_end, theme = resolve_slide_ctx("closing")
+        end_hidden = set(ov_end.hidden_blocks or []) if ov_end else set()
+        end_ctext = (ov_end.custom_texts or {}) if ov_end else {}
+        end_offs = (ov_end.block_offsets or {}) if ov_end else {}
         s_end = prs.slides.add_slide(blank_layout)
-        _set_slide_background(s_end, theme.id, "closing", ov_end, style.custom_bg_image)
+        end_solid = _set_slide_background(
+            s_end, theme.id, "closing", ov_end, style.custom_bg_image, style.custom_bg_color
+        )
+        end_txt_hex = "#0F172A" if _is_light_hex(end_solid) else theme.cover_text
+        end_muted_hex = "#475569" if _is_light_hex(end_solid) else theme.cover_muted
         end_groups: List[List[int]] = []
 
-        t_end = s_end.shapes.add_textbox(
-            PptxInches(1.2), PptxInches(2.2), PptxInches(10.9), PptxInches(1.4)
-        )
-        tfe = t_end.text_frame
-        _set_tf_margins(tfe, left=0, right=0, top=0, bottom=0)
-        pe = tfe.paragraphs[0]
-        pe.alignment = PP_ALIGN.CENTER
-        pe.text = "CẢM ƠN ĐÃ LẮNG NGHE!"
-        pe.font.name = "Segoe UI"
-        pe.font.size = PptxPt(42)
-        pe.font.bold = True
-        pe.font.color.rgb = _pptx_rgb(theme.cover_text)
-        end_groups.append([t_end.shape_id])
+        if "closing_title" not in end_hidden:
+            t_end = s_end.shapes.add_textbox(
+                PptxInches(1.2), PptxInches(2.2), PptxInches(10.9), PptxInches(1.4)
+            )
+            tfe = t_end.text_frame
+            _set_tf_margins(tfe, left=0, right=0, top=0, bottom=0)
+            pe = tfe.paragraphs[0]
+            pe.alignment = PP_ALIGN.CENTER
+            pe.text = end_ctext.get("closing_title", "CẢM ƠN ĐÃ LẮNG NGHE!")
+            pe.font.name = "Segoe UI"
+            pe.font.size = PptxPt(42)
+            pe.font.bold = True
+            pe.font.color.rgb = _pptx_rgb(end_txt_hex)
+            _apply_block_offset(t_end, end_offs, "closing_title")
+            end_groups.append([t_end.shape_id])
 
-        line_end = s_end.shapes.add_shape(
-            MSO_SHAPE.RECTANGLE, PptxInches(5.66), PptxInches(3.7), PptxInches(2.0), PptxInches(0.08)
-        )
-        line_end.fill.solid()
-        line_end.fill.fore_color.rgb = _pptx_rgb(theme.accent)
-        line_end.line.fill.background()
+        sub_grp: List[int] = []
+        if "closing_divider" not in end_hidden:
+            line_end = s_end.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE, PptxInches(5.66), PptxInches(3.7), PptxInches(2.0), PptxInches(0.08)
+            )
+            line_end.fill.solid()
+            line_end.fill.fore_color.rgb = _pptx_rgb(theme.accent)
+            line_end.line.fill.background()
+            _apply_block_offset(line_end, end_offs, "closing_divider")
+            sub_grp.append(line_end.shape_id)
 
-        sub_end = s_end.shapes.add_textbox(
-            PptxInches(1.5), PptxInches(4.05), PptxInches(10.3), PptxInches(1.4)
-        )
-        tfse = sub_end.text_frame
-        _set_tf_margins(tfse, left=0, right=0, top=0, bottom=0)
-        pse1 = tfse.paragraphs[0]
-        pse1.alignment = PP_ALIGN.CENTER
-        pse1.text = doc_title
-        pse1.font.name = "Segoe UI"
-        pse1.font.size = PptxPt(20)
-        pse1.font.bold = True
-        pse1.font.color.rgb = _pptx_rgb(theme.cover_muted)
+        if "closing_subtitle" not in end_hidden:
+            sub_end1 = s_end.shapes.add_textbox(
+                PptxInches(1.5), PptxInches(4.05), PptxInches(10.3), PptxInches(0.65)
+            )
+            tfse1 = sub_end1.text_frame
+            _set_tf_margins(tfse1, left=0, right=0, top=0, bottom=0)
+            pse1 = tfse1.paragraphs[0]
+            pse1.alignment = PP_ALIGN.CENTER
+            pse1.text = end_ctext.get("closing_subtitle", doc_title)
+            pse1.font.name = "Segoe UI"
+            pse1.font.size = PptxPt(20)
+            pse1.font.bold = True
+            pse1.font.color.rgb = _pptx_rgb(end_muted_hex)
+            _apply_block_offset(sub_end1, end_offs, "closing_subtitle")
+            sub_grp.append(sub_end1.shape_id)
 
-        pse2 = tfse.add_paragraph()
-        pse2.alignment = PP_ALIGN.CENTER
-        pse2.space_before = PptxPt(10)
-        pse2.text = "  •  ".join(
-            filter(None, [data.teacher_name, data.subject, "Hỏi & Đáp (Q&A)"])
-        )
-        pse2.font.name = "Segoe UI"
-        pse2.font.size = PptxPt(14)
-        pse2.font.color.rgb = _pptx_rgb(theme.cover_muted)
-        end_groups.append([line_end.shape_id, sub_end.shape_id])
+        if "closing_meta" not in end_hidden:
+            sub_end2 = s_end.shapes.add_textbox(
+                PptxInches(1.5), PptxInches(4.78), PptxInches(10.3), PptxInches(0.65)
+            )
+            tfse2 = sub_end2.text_frame
+            _set_tf_margins(tfse2, left=0, right=0, top=0, bottom=0)
+            pse2 = tfse2.paragraphs[0]
+            pse2.alignment = PP_ALIGN.CENTER
+            pse2.text = end_ctext.get(
+                "closing_meta",
+                "  •  ".join(filter(None, [data.teacher_name, data.subject, "Hỏi & Đáp (Q&A)"])),
+            )
+            pse2.font.name = "Segoe UI"
+            pse2.font.size = PptxPt(14)
+            pse2.font.color.rgb = _pptx_rgb(end_muted_hex)
+            _apply_block_offset(sub_end2, end_offs, "closing_meta")
+            sub_grp.append(sub_end2.shape_id)
+        if sub_grp:
+            end_groups.append(sub_grp)
 
         _finalize_slide(s_end, ov_end, global_font, end_groups, style.transition, style.animation, "auto")
 

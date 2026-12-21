@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import {
   AlignCenter,
   AlignLeft,
@@ -28,23 +29,31 @@ import {
   Type,
   Underline,
   Undo2,
+  X,
 } from 'lucide-react';
 import {
+  ChartData,
+  KpiMetric,
   LayoutType,
   LessonPlan,
   OverlayElement,
   OverlayKind,
   PresentationStyle,
+  ResearchSuggestion,
   SectionItem,
   SlideOverride,
   SubItem,
+  TableData,
   TextAlignType,
   ThemeSpec,
 } from '../types';
 import { FONT_OPTIONS, getThemeById } from '../data/themes';
 import { getThemePreviewUrl } from '../services/api';
+import { EditableSlideBlock } from './EditableSlideBlock';
 import { InlineEditableText } from './InlineEditableText';
 import { OverlayCanvasLayer } from './OverlayCanvasLayer';
+import { RgbColorPickerButton } from './RgbColorPickerButton';
+import { SlideChartVisual } from './SlideChartVisual';
 import { SlideInspector } from './SlideInspector';
 
 interface SlidePreviewProps {
@@ -54,7 +63,19 @@ interface SlidePreviewProps {
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
+  jumpToSlideId?: string | null;
+  onJumpHandled?: () => void;
 }
+
+const isLightHex = (hex?: string | null): boolean => {
+  if (!hex || !hex.startsWith('#')) return false;
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return 0.299 * r + 0.587 * g + 0.114 * b > 150;
+};
 
 type SlideModel =
   | {
@@ -99,6 +120,12 @@ type SlideModel =
       summary?: string | null;
       layout: LayoutType;
       items: SubItem[];
+      chartData?: ChartData | null;
+      tableData?: TableData | null;
+      kpiMetrics?: KpiMetric[] | null;
+      isDataPlaceholder?: boolean;
+      researchSuggestion?: ResearchSuggestion | null;
+      speakerNotes?: string | null;
     }
   | {
       id: string;
@@ -188,7 +215,27 @@ const formatSectionTitle = (sec: SectionItem): string => {
 };
 
 const resolveLayout = (sec: SectionItem): LayoutType => {
-  if (sec.layout && sec.layout !== 'auto') return sec.layout;
+  if (sec.layout && sec.layout !== 'auto') {
+    if (sec.layout === 'chart' && (!sec.chart_data || !sec.chart_data.categories?.length)) {
+      return 'bullets';
+    }
+    if (sec.layout === 'table' && (!sec.table_data || !sec.table_data.headers?.length)) {
+      return 'bullets';
+    }
+    if (sec.layout === 'stats_kpi' && (!sec.kpi_metrics || !sec.kpi_metrics.length)) {
+      return 'cards';
+    }
+    return sec.layout;
+  }
+  if (sec.chart_data && sec.chart_data.categories?.length && sec.chart_data.series?.length) {
+    return 'chart';
+  }
+  if (sec.table_data && sec.table_data.headers?.length && sec.table_data.rows?.length) {
+    return 'table';
+  }
+  if (sec.kpi_metrics && sec.kpi_metrics.length >= 2) {
+    return 'stats_kpi';
+  }
   const items = sec.items || [];
   const n = items.length;
   if (n === 0) return 'bullets';
@@ -225,15 +272,22 @@ const chunkItems = (
   items: SubItem[],
   layout: LayoutType
 ): { items: SubItem[]; offset: number }[] => {
+  if (layout === 'chart' || layout === 'table' || layout === 'stats_kpi') {
+    return [{ items: (items || []).slice(0, 4), offset: 0 }];
+  }
   if (!items.length) return [{ items: [], offset: 0 }];
 
   const budgets: Record<LayoutType, [number, number, number, number]> = {
     cards: [4, 16, 34, 4],
     numbered_steps: [6, 15, 48, 3],
+    timeline: [5, 18, 28, 4],
     comparison: [2, 16, 40, 5],
     two_columns: [4, 14, 40, 5],
     highlight: [2, 12, 42, 4],
     bullets: [4, 11, 68, 5],
+    stats_kpi: [4, 16, 34, 4],
+    chart: [4, 16, 34, 4],
+    table: [4, 16, 34, 4],
     auto: [4, 12, 52, 5],
   };
 
@@ -372,6 +426,12 @@ const buildSlides = (plan: LessonPlan): SlideModel[] => {
           summary: chunkIdx === 0 ? sec.summary : null,
           layout: resolved,
           items: chunk.items,
+          chartData: sec.chart_data,
+          tableData: sec.table_data,
+          kpiMetrics: sec.kpi_metrics,
+          isDataPlaceholder: Boolean(sec.is_data_placeholder),
+          researchSuggestion: sec.research_suggestion,
+          speakerNotes: chunkIdx === 0 ? sec.speaker_notes : null,
         });
       });
     });
@@ -392,7 +452,11 @@ const buildSlides = (plan: LessonPlan): SlideModel[] => {
 const getStepCount = (slide: SlideModel): number => {
   if (slide.kind === 'cover' || slide.kind === 'divider' || slide.kind === 'closing') return 1;
   if (slide.kind === 'toc') return slide.chapters.length + 1;
-  if (slide.layout === 'cards' || slide.layout === 'numbered_steps') return slide.items.length + 1;
+  if (slide.layout === 'stats_kpi') return (slide.kpiMetrics?.length || 0) + 1;
+  if (slide.layout === 'chart') return slide.items.length ? 3 : 2;
+  if (slide.layout === 'table') return 2;
+  if (slide.layout === 'timeline' || slide.layout === 'cards' || slide.layout === 'numbered_steps')
+    return slide.items.length + 1;
   if (slide.layout === 'comparison' || slide.layout === 'two_columns') return 3;
   if (slide.layout === 'highlight') return Math.min(2, slide.items.length) + 2;
   return 2;
@@ -405,6 +469,8 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
   canRedo,
   onUndo,
   onRedo,
+  jumpToSlideId,
+  onJumpHandled,
 }) => {
   const slides = useMemo(() => buildSlides(plan), [plan]);
   const imgInputRef = useRef<HTMLInputElement | null>(null);
@@ -415,6 +481,16 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [editMode, setEditMode] = useState(true);
   const [selectedElId, setSelectedElId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!jumpToSlideId) return;
+    const found = slides.findIndex((s) => s.id === jumpToSlideId);
+    if (found >= 0) {
+      setCurrentIdx(found);
+      setEditMode(true);
+    }
+    onJumpHandled?.();
+  }, [jumpToSlideId, slides, onJumpHandled]);
 
   const safeIdx = Math.min(currentIdx, Math.max(0, slides.length - 1));
   const currentSlide = slides[safeIdx];
@@ -500,12 +576,13 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
         else if (selectedElId) setSelectedElId(null);
       } else if (
         e.key === 'ArrowRight' ||
+        e.key === 'ArrowDown' ||
         e.key === 'PageDown' ||
         (isFullscreen && (e.key === ' ' || e.key === 'Enter'))
       ) {
         e.preventDefault();
         goNext();
-      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp') {
         e.preventDefault();
         goPrev();
       }
@@ -513,6 +590,14 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   });
+
+  // Auto-scroll active slide card into view in the left sidebar (like PowerPoint)
+  useEffect(() => {
+    const activeCard = document.querySelector(`[data-slide-thumb="${currentSlide.id}"]`);
+    if (activeCard) {
+      activeCard.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+    }
+  }, [currentSlide.id]);
 
   // ========================================================
   // MUTATION HELPERS (All route through onPlanChange -> Undo stack)
@@ -532,6 +617,87 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
     });
   };
 
+  // Atomic single-commit Apply-to-All handlers (prevents stale closure overwrites & clears other slide overrides)
+  const applyBackgroundToAll = () => {
+    const effectiveThemeId = currentOverride.theme_id || plan.style.theme_id;
+    const effectiveColor =
+      currentOverride.custom_bg_color ||
+      (!currentOverride.theme_id ? plan.style.custom_bg_color || null : null);
+    const effectiveImage =
+      currentOverride.custom_bg_image ||
+      (!currentOverride.theme_id ? plan.style.custom_bg_image || null : null);
+
+    const cleanedOverrides: Record<string, SlideOverride> = {};
+    Object.entries(plan.slide_overrides || {}).forEach(([k, v]) => {
+      cleanedOverrides[k] = {
+        ...v,
+        theme_id: null,
+        custom_bg_color: null,
+        custom_bg_image: null,
+      };
+    });
+
+    onPlanChange({
+      ...plan,
+      style: {
+        ...plan.style,
+        theme_id: effectiveThemeId,
+        custom_bg_color: effectiveColor,
+        custom_bg_image: effectiveColor ? null : effectiveImage,
+      },
+      slide_overrides: cleanedOverrides,
+    });
+
+    const bgDesc = effectiveColor
+      ? `màu nền ${effectiveColor.toUpperCase()}`
+      : effectiveImage
+      ? 'ảnh nền tùy chỉnh'
+      : `mẫu nền "${getThemeById(effectiveThemeId).name}"`;
+    toast.success(`Đã áp dụng ${bgDesc} cho toàn bộ ${slides.length} slide!`);
+  };
+
+  const clearCustomBackground = () => {
+    const cleanedOverrides: Record<string, SlideOverride> = {
+      ...(plan.slide_overrides || {}),
+      [currentSlide.id]: {
+        ...(plan.slide_overrides?.[currentSlide.id] || {}),
+        custom_bg_color: null,
+        custom_bg_image: null,
+      },
+    };
+    onPlanChange({
+      ...plan,
+      style: {
+        ...plan.style,
+        custom_bg_color: null,
+        custom_bg_image: null,
+      },
+      slide_overrides: cleanedOverrides,
+    });
+    toast.info('Đã khôi phục về mẫu nền chuẩn.');
+  };
+
+  const applyEffectsToAll = () => {
+    const cleanedOverrides: Record<string, SlideOverride> = {};
+    Object.entries(plan.slide_overrides || {}).forEach(([k, v]) => {
+      cleanedOverrides[k] = {
+        ...v,
+        transition: null,
+        animation: null,
+      };
+    });
+    onPlanChange({
+      ...plan,
+      style: {
+        ...plan.style,
+        transition: activeTransition,
+        animation: activeAnimation,
+      },
+      slide_overrides: cleanedOverrides,
+    });
+    toast.success(`Đã áp dụng hiệu ứng cho toàn bộ ${slides.length} slide!`);
+  };
+
   const resetCurrentOverride = () => {
     const next = { ...(plan.slide_overrides || {}) };
     const existing = next[currentSlide.id];
@@ -539,28 +705,121 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
       next[currentSlide.id] = {
         speaker_notes: existing.speaker_notes || null,
         elements: existing.elements || [],
+        hidden_blocks: [],
+        custom_texts: {},
+        block_offsets: {},
       };
     }
     onPlanChange({ ...plan, slide_overrides: next });
+  };
+
+  const hideSlideBlock = (slideId: string, blockKey: string) => {
+    const prev = plan.slide_overrides?.[slideId] || {};
+    const curHidden = prev.hidden_blocks || [];
+    if (curHidden.includes(blockKey)) return;
+    updateSlideOverride(slideId, { hidden_blocks: [...curHidden, blockKey] });
+  };
+
+  const setSlideCustomText = (slideId: string, textKey: string, value: string) => {
+    const prev = plan.slide_overrides?.[slideId] || {};
+    updateSlideOverride(slideId, {
+      custom_texts: { ...(prev.custom_texts || {}), [textKey]: value },
+    });
+  };
+
+  const setSlideBlockOffset = (
+    slideId: string,
+    blockKey: string,
+    offset: { dx: number; dy: number }
+  ) => {
+    const prev = plan.slide_overrides?.[slideId] || {};
+    updateSlideOverride(slideId, {
+      block_offsets: { ...(prev.block_offsets || {}), [blockKey]: offset },
+    });
+  };
+
+  const deleteSubItem = (chIdx: number, secIdx: number, globalItemIdx: number) => {
+    mutateSection(chIdx, secIdx, (sec) => ({
+      ...sec,
+      items: sec.items.filter((_, idx) => idx !== globalItemIdx),
+    }));
+  };
+
+  const deleteSubItemDetail = (
+    chIdx: number,
+    secIdx: number,
+    globalItemIdx: number,
+    detailIdx: number
+  ) => {
+    mutateSubItem(chIdx, secIdx, globalItemIdx, (it) => ({
+      ...it,
+      details: it.details.filter((_, idx) => idx !== detailIdx),
+    }));
+  };
+
+  const deleteKpiMetric = (chIdx: number, secIdx: number, kpiIdx: number) => {
+    mutateSection(chIdx, secIdx, (sec) => ({
+      ...sec,
+      kpi_metrics: (sec.kpi_metrics || []).filter((_, idx) => idx !== kpiIdx),
+    }));
+  };
+
+  const deleteTableRow = (chIdx: number, secIdx: number, rowIdx: number) => {
+    mutateSection(chIdx, secIdx, (sec) => {
+      if (!sec.table_data) return sec;
+      return {
+        ...sec,
+        table_data: {
+          ...sec.table_data,
+          rows: sec.table_data.rows.filter((_, idx) => idx !== rowIdx),
+        },
+      };
+    });
+  };
+
+  const deleteTableCol = (chIdx: number, secIdx: number, colIdx: number) => {
+    mutateSection(chIdx, secIdx, (sec) => {
+      if (!sec.table_data || sec.table_data.headers.length <= 1) return sec;
+      return {
+        ...sec,
+        table_data: {
+          ...sec.table_data,
+          headers: sec.table_data.headers.filter((_, idx) => idx !== colIdx),
+          rows: sec.table_data.rows.map((r) => r.filter((_, idx) => idx !== colIdx)),
+        },
+      };
+    });
   };
 
   // Overlay element CRUD
   const addOverlayElement = (kind: OverlayKind, imageData?: string) => {
     setEditMode(true);
     const id = `el-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const curBgColor =
+      currentOverride.custom_bg_color ||
+      (!currentOverride.theme_id ? plan.style.custom_bg_color || null : null);
+    const isHeroSlide =
+      currentSlide.kind === 'cover' ||
+      currentSlide.kind === 'divider' ||
+      currentSlide.kind === 'closing';
+    const slideIsDark = curBgColor
+      ? !isLightHex(curBgColor)
+      : isHeroSlide || activeTheme.is_dark;
+    const defaultTextColor = slideIsDark ? '#FFFFFF' : activeTheme.text_primary;
+
     const defaults: Record<OverlayKind, Partial<OverlayElement>> = {
       text: {
-        x: 34,
+        x: 32,
         y: 38,
-        w: 32,
-        h: 16,
-        text: 'Khung chữ mới',
-        fill_color: '#FFFFFF',
-        border_color: activeTheme.primary,
-        text_color: '#0F172A',
-        font_size: 18,
+        w: 36,
+        h: 13,
+        text: 'Nhập chữ tại đây',
+        fill_color: 'transparent',
+        border_color: 'none',
+        text_color: defaultTextColor,
+        font_size: 20,
         bold: true,
-        align: 'center',
+        align: 'left',
       },
       image: {
         x: 62,
@@ -850,9 +1109,23 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
         ? 'closing'
         : 'content';
 
-    const customBgImg = ov.custom_bg_image || plan.style?.custom_bg_image;
+    const effectiveBgColor =
+      ov.custom_bg_color || (!ov.theme_id ? plan.style?.custom_bg_color || null : null);
+    const effectiveBgImg =
+      ov.custom_bg_image || (!ov.theme_id ? plan.style?.custom_bg_image || null : null);
     const bgUrl = getThemePreviewUrl(theme.id, variant);
     const isHero = variant !== 'content';
+    const heroOnLightSolid = isHero && isLightHex(effectiveBgColor);
+    const contentOnDarkSolid = !isHero && Boolean(effectiveBgColor) && !isLightHex(effectiveBgColor);
+
+    const coverTextColor = heroOnLightSolid ? '#0F172A' : theme.cover_text;
+    const coverMutedColor = heroOnLightSolid ? '#475569' : theme.cover_muted;
+    const contentHeadingColor = contentOnDarkSolid
+      ? '#F8FAFC'
+      : theme.is_dark
+      ? theme.primary
+      : theme.text_primary;
+    const contentSubColor = contentOnDarkSolid ? '#CBD5E1' : theme.text_secondary;
 
     const bgStyle: React.CSSProperties = {
       containerType: 'inline-size',
@@ -861,11 +1134,11 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
       fontWeight: ov.bold ? 700 : undefined,
       fontStyle: ov.italic ? 'italic' : undefined,
       textDecoration: ov.underline ? 'underline' : undefined,
-      ...(ov.custom_bg_color
-        ? { backgroundColor: ov.custom_bg_color }
-        : customBgImg
+      ...(effectiveBgColor
+        ? { backgroundColor: effectiveBgColor }
+        : effectiveBgImg
         ? {
-            backgroundImage: `url("${customBgImg}")`,
+            backgroundImage: `url("${effectiveBgImg}")`,
             backgroundSize: 'cover',
             backgroundPosition: 'center',
           }
@@ -881,10 +1154,19 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
     const textColorOverride = ov.text_color || undefined;
     const progressPct = Math.round((slideNumber / Math.max(1, slides.length)) * 100);
     const editable = isEditCanvas && editMode;
+    const hiddenSet = new Set(ov.hidden_blocks || []);
+    const isHidden = (key: string) => hiddenSet.has(key);
+    const customTexts = ov.custom_texts || {};
+    const blockOffsets = ov.block_offsets || {};
+    const blockDragProps = (key: string) => ({
+      offset: blockOffsets[key],
+      onMoveOffset: (next: { dx: number; dy: number }) => setSlideBlockOffset(slide.id, key, next),
+    });
 
     return (
       <div
         key={`${slide.id}-${animKey}`}
+        data-slide-canvas="true"
         onClick={() => {
           if (editable) {
             setSelectedElId(null);
@@ -904,75 +1186,149 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
             style={{ padding: `${ptFixed(56)} ${ptFixed(68)}` }}
           >
             <div {...animClass(0)}>
-              <span
-                className="inline-block rounded-full font-extrabold uppercase tracking-wider shadow-xs"
-                style={{
-                  backgroundColor: theme.accent,
-                  color: accentTextOnAccent,
-                  fontSize: pt(13.5),
-                  padding: `${ptFixed(6)} ${ptFixed(18)}`,
-                }}
-              >
-                <InlineEditableText
+              {!isHidden('cover_badge') && (
+                <EditableSlideBlock
                   editable={editable}
-                  value={slide.subject || 'BÀI GIẢNG THUYẾT TRÌNH'}
-                  onChange={(v) => onPlanChange({ ...plan, subject: v })}
-                />
-              </span>
+                  inline
+                  deleteTitle="Xóa nhãn môn học"
+                  onDelete={() => hideSlideBlock(slide.id, 'cover_badge')}
+                  {...blockDragProps('cover_badge')}
+                >
+                  <span
+                    className="inline-block rounded-full font-extrabold uppercase tracking-wider shadow-xs"
+                    style={{
+                      backgroundColor: theme.accent,
+                      color: accentTextOnAccent,
+                      fontSize: pt(13.5),
+                      padding: `${ptFixed(6)} ${ptFixed(18)}`,
+                    }}
+                  >
+                    <InlineEditableText
+                      editable={editable}
+                      value={slide.subject || 'BÀI GIẢNG THUYẾT TRÌNH'}
+                      onChange={(v) => onPlanChange({ ...plan, subject: v })}
+                    />
+                  </span>
+                </EditableSlideBlock>
+              )}
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: ptFixed(16), maxWidth: '88%' }}>
-              <h1
-                {...animClass(1)}
-                className="font-extrabold leading-tight tracking-tight"
-                style={{
-                  color: textColorOverride || theme.cover_text,
-                  fontSize: pt(slide.title.length <= 34 ? 46 : 38),
-                }}
-              >
-                <InlineEditableText
+              {!isHidden('cover_title') && (
+                <EditableSlideBlock
                   editable={editable}
-                  multiline
-                  value={slide.title}
-                  onChange={(v) => onPlanChange({ ...plan, title: v })}
-                />
-              </h1>
-              <div
-                {...animClass(1)}
-                className="rounded-full"
-                style={{ backgroundColor: theme.accent, height: ptFixed(6), width: ptFixed(120) }}
-              />
-              {(slide.subtitle || editable) && (
-                <p
-                  {...animClass(2)}
-                  className="font-medium leading-snug"
-                  style={{ color: textColorOverride || theme.cover_muted, fontSize: pt(21) }}
+                  deleteTitle="Xóa tiêu đề chính"
+                  onDelete={() => hideSlideBlock(slide.id, 'cover_title')}
+                  {...blockDragProps('cover_title')}
                 >
-                  <InlineEditableText
-                    editable={editable}
-                    placeholder="Thêm phụ đề bài giảng..."
-                    value={slide.subtitle || ''}
-                    onChange={(v) => onPlanChange({ ...plan, subtitle: v })}
+                  <h1
+                    {...animClass(1)}
+                    className="font-extrabold leading-tight tracking-tight"
+                    style={{
+                      color: textColorOverride || coverTextColor,
+                      fontSize: pt(slide.title.length <= 34 ? 46 : 38),
+                    }}
+                  >
+                    <InlineEditableText
+                      editable={editable}
+                      multiline
+                      value={slide.title}
+                      onChange={(v) => onPlanChange({ ...plan, title: v })}
+                    />
+                  </h1>
+                </EditableSlideBlock>
+              )}
+
+              {!isHidden('cover_divider') && (
+                <EditableSlideBlock
+                  editable={editable}
+                  inline
+                  deleteTitle="Xóa thanh gạch ngang"
+                  onDelete={() => hideSlideBlock(slide.id, 'cover_divider')}
+                  {...blockDragProps('cover_divider')}
+                  className="self-start"
+                  style={{ padding: `${ptFixed(4)} 0` }}
+                >
+                  <div
+                    {...animClass(1)}
+                    className="rounded-full"
+                    style={{ backgroundColor: theme.accent, height: ptFixed(6), width: ptFixed(120) }}
                   />
-                </p>
+                </EditableSlideBlock>
+              )}
+
+              {!isHidden('cover_subtitle') && (slide.subtitle || editable) && (
+                <EditableSlideBlock
+                  editable={editable}
+                  deleteTitle="Xóa phụ đề"
+                  onDelete={() => {
+                    onPlanChange({ ...plan, subtitle: null });
+                    hideSlideBlock(slide.id, 'cover_subtitle');
+                  }}
+                  {...blockDragProps('cover_subtitle')}
+                >
+                  <p
+                    {...animClass(2)}
+                    className="font-medium leading-snug"
+                    style={{ color: textColorOverride || coverMutedColor, fontSize: pt(21) }}
+                  >
+                    <InlineEditableText
+                      editable={editable}
+                      placeholder="Thêm phụ đề bài giảng..."
+                      value={slide.subtitle || ''}
+                      onChange={(v) => onPlanChange({ ...plan, subtitle: v })}
+                    />
+                  </p>
+                </EditableSlideBlock>
               )}
             </div>
 
             <div {...animClass(3)} style={{ display: 'flex', flexDirection: 'column', gap: ptFixed(5) }}>
-              <div
-                className="font-bold"
-                style={{ color: textColorOverride || theme.cover_text, fontSize: pt(18.5) }}
-              >
-                Người trình bày:{' '}
-                <InlineEditableText
+              {!isHidden('cover_teacher') && (
+                <EditableSlideBlock
                   editable={editable}
-                  value={slide.teacher || 'Giáo viên / Giảng viên'}
-                  onChange={(v) => onPlanChange({ ...plan, teacher_name: v })}
-                />
-              </div>
-              <div style={{ color: theme.cover_muted, fontSize: pt(15.5) }}>
-                {slide.chapterCount} Chương • {slide.sectionCount} Mục nội dung chính
-              </div>
+                  inline
+                  className="self-start"
+                  deleteTitle="Xóa dòng người trình bày"
+                  onDelete={() => hideSlideBlock(slide.id, 'cover_teacher')}
+                  {...blockDragProps('cover_teacher')}
+                >
+                  <div
+                    className="font-bold"
+                    style={{ color: textColorOverride || coverTextColor, fontSize: pt(18.5) }}
+                  >
+                    <InlineEditableText
+                      editable={editable}
+                      value={
+                        customTexts.cover_teacher ??
+                        `Người trình bày: ${slide.teacher || 'Giáo viên / Giảng viên'}`
+                      }
+                      onChange={(v) => setSlideCustomText(slide.id, 'cover_teacher', v)}
+                    />
+                  </div>
+                </EditableSlideBlock>
+              )}
+              {!isHidden('cover_stats') && (
+                <EditableSlideBlock
+                  editable={editable}
+                  inline
+                  className="self-start"
+                  deleteTitle="Xóa dòng thống kê chương"
+                  onDelete={() => hideSlideBlock(slide.id, 'cover_stats')}
+                  {...blockDragProps('cover_stats')}
+                >
+                  <div style={{ color: coverMutedColor, fontSize: pt(15.5) }}>
+                    <InlineEditableText
+                      editable={editable}
+                      value={
+                        customTexts.cover_stats ??
+                        `${slide.chapterCount} Chương • ${slide.sectionCount} Mục nội dung chính`
+                      }
+                      onChange={(v) => setSlideCustomText(slide.id, 'cover_stats', v)}
+                    />
+                  </div>
+                </EditableSlideBlock>
+              )}
             </div>
           </div>
         )}
@@ -993,28 +1349,55 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
               className="flex-1 flex flex-col overflow-hidden"
               style={{ padding: `${ptFixed(22)} ${ptFixed(46)} ${ptFixed(38)}` }}
             >
-              <div {...animClass(0)} className="flex-shrink-0" style={{ marginBottom: ptFixed(14) }}>
-                <span
-                  className="inline-block rounded-full font-extrabold uppercase tracking-wider"
-                  style={{
-                    backgroundColor: theme.badge_bg,
-                    color: theme.badge_text,
-                    fontSize: ptFixed(11),
-                    padding: `${ptFixed(4)} ${ptFixed(14)}`,
-                  }}
-                >
-                  TỔNG QUAN
-                </span>
-                <h2
-                  className="font-extrabold leading-tight"
-                  style={{
-                    color: textColorOverride || (theme.is_dark ? theme.primary : theme.text_primary),
-                    fontSize: pt(27),
-                    marginTop: ptFixed(5),
-                  }}
-                >
-                  Mục Lục Nội Dung Bài Giảng
-                </h2>
+              <div {...animClass(0)} className="flex-shrink-0 flex flex-col items-start" style={{ marginBottom: ptFixed(14) }}>
+                {!isHidden('toc_badge') && (
+                  <EditableSlideBlock
+                    editable={editable}
+                    inline
+                    deleteTitle="Xóa nhãn Tổng quan"
+                    onDelete={() => hideSlideBlock(slide.id, 'toc_badge')}
+                    {...blockDragProps('toc_badge')}
+                  >
+                    <span
+                      className="inline-block rounded-full font-extrabold uppercase tracking-wider"
+                      style={{
+                        backgroundColor: theme.badge_bg,
+                        color: theme.badge_text,
+                        fontSize: ptFixed(11),
+                        padding: `${ptFixed(4)} ${ptFixed(14)}`,
+                      }}
+                    >
+                      <InlineEditableText
+                        editable={editable}
+                        value={customTexts.toc_badge ?? 'TỔNG QUAN'}
+                        onChange={(v) => setSlideCustomText(slide.id, 'toc_badge', v)}
+                      />
+                    </span>
+                  </EditableSlideBlock>
+                )}
+                {!isHidden('toc_title') && (
+                  <EditableSlideBlock
+                    editable={editable}
+                    deleteTitle="Xóa tiêu đề Mục lục"
+                    onDelete={() => hideSlideBlock(slide.id, 'toc_title')}
+                    {...blockDragProps('toc_title')}
+                  >
+                    <h2
+                      className="font-extrabold leading-tight"
+                      style={{
+                        color: textColorOverride || contentHeadingColor,
+                        fontSize: pt(27),
+                        marginTop: ptFixed(5),
+                      }}
+                    >
+                      <InlineEditableText
+                        editable={editable}
+                        value={customTexts.toc_title ?? 'Mục Lục Nội Dung Bài Giảng'}
+                        onChange={(v) => setSlideCustomText(slide.id, 'toc_title', v)}
+                      />
+                    </h2>
+                  </EditableSlideBlock>
+                )}
               </div>
 
               <div className="flex flex-col flex-1 min-h-0" style={{ gap: ptFixed(16) }}>
@@ -1147,78 +1530,112 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
             className="flex-1 flex flex-col justify-center"
             style={{ padding: `${ptFixed(48)} ${ptFixed(68)}`, gap: ptFixed(18) }}
           >
-            <div {...animClass(0)}>
-              <span
-                className="inline-block rounded-full font-extrabold uppercase tracking-wider"
-                style={{
-                  backgroundColor: theme.accent,
-                  color: accentTextOnAccent,
-                  fontSize: pt(15),
-                  padding: `${ptFixed(6)} ${ptFixed(20)}`,
-                }}
-              >
-                <InlineEditableText
+            {!isHidden('div_badge') && (
+              <div {...animClass(0)}>
+                <EditableSlideBlock
                   editable={editable}
-                  value={slide.chapterLabel}
-                  onChange={(v) => mutateChapter(slide.chIdx, (c) => ({ ...c, chapter_number: v }))}
-                />
-              </span>
-            </div>
-            <h2
-              {...animClass(1)}
-              className="font-extrabold leading-tight"
-              style={{
-                color: textColorOverride || theme.cover_text,
-                fontSize: pt(slide.title.length < 38 ? 44 : 36),
-                maxWidth: '90%',
-              }}
-            >
-              <InlineEditableText
-                editable={editable}
-                multiline
-                value={slide.title}
-                onChange={(v) => mutateChapter(slide.chIdx, (c) => ({ ...c, title: v }))}
-              />
-            </h2>
-            {(slide.overview || editable) && (
-              <p
-                {...animClass(2)}
-                className="leading-relaxed"
-                style={{
-                  color: textColorOverride || theme.cover_muted,
-                  fontSize: pt(19.5),
-                  maxWidth: '86%',
-                }}
-              >
-                <InlineEditableText
-                  editable={editable}
-                  multiline
-                  placeholder="Thêm mô tả tổng quan cho chương..."
-                  value={slide.overview || ''}
-                  onChange={(v) => mutateChapter(slide.chIdx, (c) => ({ ...c, overview: v }))}
-                />
-              </p>
-            )}
-            {slide.sections.length > 0 && (
-              <div
-                {...animClass(3)}
-                style={{ display: 'flex', flexDirection: 'column', gap: ptFixed(10), marginTop: ptFixed(10) }}
-              >
-                {slide.sections.map((s, i) => (
-                  <div
-                    key={i}
-                    className="font-bold flex items-center"
+                  inline
+                  deleteTitle="Xóa nhãn chương"
+                  onDelete={() => hideSlideBlock(slide.id, 'div_badge')}
+                  {...blockDragProps('div_badge')}
+                >
+                  <span
+                    className="inline-block rounded-full font-extrabold uppercase tracking-wider"
                     style={{
-                      color: textColorOverride || theme.cover_text,
-                      fontSize: pt(18),
-                      gap: ptFixed(10),
+                      backgroundColor: theme.accent,
+                      color: accentTextOnAccent,
+                      fontSize: pt(15),
+                      padding: `${ptFixed(6)} ${ptFixed(20)}`,
                     }}
                   >
-                    <span style={{ color: theme.accent }}>▸</span>
-                    <span>{s}</span>
-                  </div>
-                ))}
+                    <InlineEditableText
+                      editable={editable}
+                      value={slide.chapterLabel}
+                      onChange={(v) => mutateChapter(slide.chIdx, (c) => ({ ...c, chapter_number: v }))}
+                    />
+                  </span>
+                </EditableSlideBlock>
               </div>
+            )}
+            {!isHidden('div_title') && (
+              <EditableSlideBlock
+                editable={editable}
+                deleteTitle="Xóa tên chương"
+                onDelete={() => hideSlideBlock(slide.id, 'div_title')}
+                {...blockDragProps('div_title')}
+                style={{ maxWidth: '90%' }}
+              >
+                <h2
+                  {...animClass(1)}
+                  className="font-extrabold leading-tight"
+                  style={{
+                    color: textColorOverride || coverTextColor,
+                    fontSize: pt(slide.title.length < 38 ? 44 : 36),
+                  }}
+                >
+                  <InlineEditableText
+                    editable={editable}
+                    multiline
+                    value={slide.title}
+                    onChange={(v) => mutateChapter(slide.chIdx, (c) => ({ ...c, title: v }))}
+                  />
+                </h2>
+              </EditableSlideBlock>
+            )}
+            {!isHidden('div_overview') && (slide.overview || editable) && (
+              <EditableSlideBlock
+                editable={editable}
+                deleteTitle="Xóa mô tả chương"
+                onDelete={() => hideSlideBlock(slide.id, 'div_overview')}
+                {...blockDragProps('div_overview')}
+                style={{ maxWidth: '86%' }}
+              >
+                <p
+                  {...animClass(2)}
+                  className="leading-relaxed"
+                  style={{
+                    color: textColorOverride || coverMutedColor,
+                    fontSize: pt(19.5),
+                  }}
+                >
+                  <InlineEditableText
+                    editable={editable}
+                    multiline
+                    placeholder="Thêm mô tả tổng quan cho chương..."
+                    value={slide.overview || ''}
+                    onChange={(v) => mutateChapter(slide.chIdx, (c) => ({ ...c, overview: v }))}
+                  />
+                </p>
+              </EditableSlideBlock>
+            )}
+            {!isHidden('div_sections') && slide.sections.length > 0 && (
+              <EditableSlideBlock
+                editable={editable}
+                deleteTitle="Xóa danh sách mục con"
+                onDelete={() => hideSlideBlock(slide.id, 'div_sections')}
+                {...blockDragProps('div_sections')}
+                style={{ marginTop: ptFixed(10) }}
+              >
+                <div
+                  {...animClass(3)}
+                  style={{ display: 'flex', flexDirection: 'column', gap: ptFixed(10) }}
+                >
+                  {slide.sections.map((s, i) => (
+                    <div
+                      key={i}
+                      className="font-bold flex items-center"
+                      style={{
+                        color: textColorOverride || coverTextColor,
+                        fontSize: pt(18),
+                        gap: ptFixed(10),
+                      }}
+                    >
+                      <span style={{ color: theme.accent }}>▸</span>
+                      <span>{s}</span>
+                    </div>
+                  ))}
+                </div>
+              </EditableSlideBlock>
             )}
           </div>
         )}
@@ -1231,55 +1648,799 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
           >
             {/* Header */}
             <div {...animClass(0)} className="flex-shrink-0" style={{ marginBottom: ptFixed(14) }}>
-              <span
-                className="inline-block rounded-full font-extrabold uppercase tracking-wider"
-                style={{
-                  backgroundColor: theme.badge_bg,
-                  color: theme.badge_text,
-                  fontSize: ptFixed(11),
-                  padding: `${ptFixed(4)} ${ptFixed(14)}`,
-                }}
-              >
-                {slide.chapterBadge}
-              </span>
-              <h2
-                className="font-extrabold leading-tight"
-                style={{
-                  color: textColorOverride || (theme.is_dark ? theme.primary : theme.text_primary),
-                  fontSize: pt(slide.title.length < 46 ? 28 : 24),
-                  marginTop: ptFixed(6),
-                }}
-              >
-                {slide.numbering ? `${slide.numbering}. ` : ''}
-                <InlineEditableText
-                  editable={editable}
-                  value={slide.rawHeader}
-                  onChange={(v) => mutateSection(slide.chIdx, slide.secIdx, (s) => ({ ...s, header: v }))}
-                />
-              </h2>
-              {(slide.summary || editable) && slide.chunkIdx === 0 && (
-                <p
-                  className="italic leading-snug"
-                  style={{
-                    color: textColorOverride || theme.text_secondary,
-                    fontSize: pt(15),
-                    marginTop: ptFixed(4),
-                  }}
-                >
-                  <InlineEditableText
+              <div className="flex items-center justify-between gap-2">
+                {!isHidden('sec_badge') ? (
+                  <EditableSlideBlock
                     editable={editable}
-                    placeholder="Thêm câu dẫn nhập ngắn gọn..."
-                    value={slide.summary || ''}
-                    onChange={(v) =>
-                      mutateSection(slide.chIdx, slide.secIdx, (s) => ({ ...s, summary: v || null }))
+                    inline
+                    deleteTitle="Xóa nhãn chương"
+                    onDelete={() => hideSlideBlock(slide.id, 'sec_badge')}
+                    {...blockDragProps('sec_badge')}
+                  >
+                    <span
+                      className="inline-block rounded-full font-extrabold uppercase tracking-wider"
+                      style={{
+                        backgroundColor: theme.badge_bg,
+                        color: theme.badge_text,
+                        fontSize: ptFixed(11),
+                        padding: `${ptFixed(4)} ${ptFixed(14)}`,
+                      }}
+                    >
+                      <InlineEditableText
+                        editable={editable}
+                        value={customTexts.sec_badge ?? slide.chapterBadge}
+                        onChange={(v) => setSlideCustomText(slide.id, 'sec_badge', v)}
+                      />
+                    </span>
+                  </EditableSlideBlock>
+                ) : (
+                  <span />
+                )}
+                {slide.isDataPlaceholder && !isHidden('sec_placeholder_badge') && (
+                  <EditableSlideBlock
+                    editable={editable}
+                    inline
+                    deleteTitle="Gỡ nhãn Slide mẫu"
+                    onDelete={() =>
+                      mutateSection(slide.chIdx, slide.secIdx, (s) => ({
+                        ...s,
+                        is_data_placeholder: false,
+                      }))
                     }
-                  />
-                </p>
+                    {...blockDragProps('sec_placeholder_badge')}
+                  >
+                    <span
+                      className="inline-block rounded-full font-extrabold uppercase tracking-wider"
+                      style={{
+                        backgroundColor: theme.is_dark ? '#78350F' : '#FEF3C7',
+                        color: theme.is_dark ? '#FDE68A' : '#B45309',
+                        fontSize: ptFixed(10.5),
+                        padding: `${ptFixed(4)} ${ptFixed(13)}`,
+                      }}
+                    >
+                      ★ SLIDE MẪU • CẦN BỔ SUNG SỐ LIỆU
+                    </span>
+                  </EditableSlideBlock>
+                )}
+              </div>
+              {!isHidden('sec_title') && (
+                <EditableSlideBlock
+                  editable={editable}
+                  deleteTitle="Xóa tiêu đề mục"
+                  onDelete={() => hideSlideBlock(slide.id, 'sec_title')}
+                  {...blockDragProps('sec_title')}
+                >
+                  <h2
+                    className="font-extrabold leading-tight"
+                    style={{
+                      color: textColorOverride || contentHeadingColor,
+                      fontSize: pt(slide.title.length < 46 ? 28 : 24),
+                      marginTop: ptFixed(6),
+                    }}
+                  >
+                    {slide.numbering ? `${slide.numbering}. ` : ''}
+                    <InlineEditableText
+                      editable={editable}
+                      value={slide.rawHeader}
+                      onChange={(v) => mutateSection(slide.chIdx, slide.secIdx, (s) => ({ ...s, header: v }))}
+                    />
+                  </h2>
+                </EditableSlideBlock>
+              )}
+              {!isHidden('sec_summary') && (slide.summary || editable) && slide.chunkIdx === 0 && (
+                <EditableSlideBlock
+                  editable={editable}
+                  deleteTitle="Xóa câu dẫn nhập"
+                  onDelete={() => {
+                    mutateSection(slide.chIdx, slide.secIdx, (s) => ({ ...s, summary: null }));
+                    hideSlideBlock(slide.id, 'sec_summary');
+                  }}
+                  {...blockDragProps('sec_summary')}
+                >
+                  <p
+                    className="italic leading-snug"
+                    style={{
+                      color: textColorOverride || contentSubColor,
+                      fontSize: pt(15),
+                      marginTop: ptFixed(4),
+                    }}
+                  >
+                    <InlineEditableText
+                      editable={editable}
+                      placeholder="Thêm câu dẫn nhập ngắn gọn..."
+                      value={slide.summary || ''}
+                      onChange={(v) =>
+                        mutateSection(slide.chIdx, slide.secIdx, (s) => ({ ...s, summary: v || null }))
+                      }
+                    />
+                  </p>
+                </EditableSlideBlock>
               )}
             </div>
 
             {/* Body Layouts */}
             <div className="flex-1 min-h-0 overflow-hidden">
+              {/* STATS KPI LAYOUT */}
+              {slide.layout === 'stats_kpi' && slide.kpiMetrics && slide.kpiMetrics.length > 0 && (() => {
+                const metrics = slide.kpiMetrics.slice(0, 4);
+                const cols = metrics.length;
+                const labelPt = cols <= 3 ? 17.5 : 15.5;
+                const descPt = cols <= 3 ? 15 : 14;
+                const accentCycle = [theme.primary, theme.secondary, theme.accent, theme.primary];
+                const showRs = Boolean(slide.isDataPlaceholder && slide.researchSuggestion);
+
+                return (
+                  <div className="flex flex-col h-full" style={{ gap: ptFixed(12) }}>
+                    <div
+                      className="grid flex-1 min-h-0"
+                      style={{
+                        gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                        gridTemplateRows: 'auto auto 1fr',
+                        columnGap: ptFixed(cols <= 3 ? 20 : 14),
+                        rowGap: 0,
+                      }}
+                    >
+                      {metrics.map((m, mIdx) => {
+                        const a = animClass(mIdx + 1);
+                        const acc = slide.isDataPlaceholder
+                          ? '#F59E0B'
+                          : accentCycle[mIdx % accentCycle.length];
+                        const valStr = (m.value || '--').trim();
+                        let valPt = valStr.length <= 6 ? 40 : valStr.length <= 10 ? 32 : 25;
+                        if (cols === 4) valPt = Math.max(23, valPt - 5);
+
+                        return (
+                          <div
+                            key={mIdx}
+                            className={`relative group/kpi rounded-2xl border overflow-hidden ${a.className}`}
+                            style={{
+                              ...a.style,
+                              gridRow: '1 / span 3',
+                              display: 'grid',
+                              gridTemplateRows: 'subgrid',
+                              backgroundColor: theme.card_bg,
+                              borderColor: slide.isDataPlaceholder ? '#F59E0B' : theme.card_border,
+                              borderTopWidth: ptFixed(6),
+                              borderTopColor: acc,
+                              padding: `${ptFixed(16)} ${ptFixed(18)}`,
+                            }}
+                          >
+                            {editable && metrics.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  deleteKpiMetric(slide.chIdx, slide.secIdx, mIdx);
+                                }}
+                                title="Xóa thẻ KPI này"
+                                className="opacity-0 group-hover/kpi:opacity-100 absolute top-2 right-2 z-20 w-5 h-5 rounded-full bg-red-500 hover:bg-red-600 text-white shadow flex items-center justify-center transition-opacity"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                            {/* ZONE 1: Trend + Hero Value */}
+                            <div
+                              className="flex flex-col border-b"
+                              style={{
+                                gap: ptFixed(8),
+                                paddingBottom: ptFixed(12),
+                                marginBottom: ptFixed(12),
+                                borderColor: theme.card_border,
+                              }}
+                            >
+                              {(m.trend || editable) && (
+                                <div>
+                                  <span
+                                    className="inline-block rounded-full font-extrabold"
+                                    style={{
+                                      backgroundColor: slide.isDataPlaceholder
+                                        ? theme.is_dark
+                                          ? '#78350F'
+                                          : '#FEF3C7'
+                                        : theme.badge_bg,
+                                      color: slide.isDataPlaceholder
+                                        ? theme.is_dark
+                                          ? '#FDE68A'
+                                          : '#B45309'
+                                        : theme.badge_text,
+                                      fontSize: ptFixed(11),
+                                      padding: `${ptFixed(3)} ${ptFixed(10)}`,
+                                    }}
+                                  >
+                                    <InlineEditableText
+                                      editable={editable}
+                                      placeholder="+Trend"
+                                      value={m.trend || ''}
+                                      onChange={(v) =>
+                                        mutateSection(slide.chIdx, slide.secIdx, (s) => {
+                                          const arr = [...(s.kpi_metrics || [])];
+                                          arr[mIdx] = { ...arr[mIdx], trend: v || null };
+                                          return { ...s, kpi_metrics: arr };
+                                        })
+                                      }
+                                    />
+                                  </span>
+                                </div>
+                              )}
+                              <div
+                                className="font-extrabold leading-none tracking-tight"
+                                style={{
+                                  color: theme.is_dark ? theme.accent : acc,
+                                  fontSize: pt(valPt),
+                                }}
+                              >
+                                <InlineEditableText
+                                  editable={editable}
+                                  value={m.value}
+                                  onChange={(v) =>
+                                    mutateSection(slide.chIdx, slide.secIdx, (s) => {
+                                      const arr = [...(s.kpi_metrics || [])];
+                                      arr[mIdx] = { ...arr[mIdx], value: v };
+                                      return { ...s, kpi_metrics: arr };
+                                    })
+                                  }
+                                />
+                              </div>
+                            </div>
+
+                            {/* ZONE 2: Synchronized Label */}
+                            <div
+                              className="font-bold leading-snug"
+                              style={{
+                                color: textColorOverride || theme.text_primary,
+                                fontSize: pt(labelPt),
+                                marginBottom: ptFixed(8),
+                              }}
+                            >
+                              <InlineEditableText
+                                editable={editable}
+                                value={m.label}
+                                onChange={(v) =>
+                                  mutateSection(slide.chIdx, slide.secIdx, (s) => {
+                                    const arr = [...(s.kpi_metrics || [])];
+                                    arr[mIdx] = { ...arr[mIdx], label: v };
+                                    return { ...s, kpi_metrics: arr };
+                                  })
+                                }
+                              />
+                            </div>
+
+                            {/* ZONE 3: Description */}
+                            <div
+                              className="leading-relaxed overflow-hidden"
+                              style={{
+                                color: textColorOverride || theme.text_secondary,
+                                fontSize: pt(descPt),
+                              }}
+                            >
+                              <InlineEditableText
+                                editable={editable}
+                                multiline
+                                placeholder="Mô tả ngắn chỉ số..."
+                                value={m.description || ''}
+                                onChange={(v) =>
+                                  mutateSection(slide.chIdx, slide.secIdx, (s) => {
+                                    const arr = [...(s.kpi_metrics || [])];
+                                    arr[mIdx] = { ...arr[mIdx], description: v || null };
+                                    return { ...s, kpi_metrics: arr };
+                                  })
+                                }
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {showRs && slide.researchSuggestion && (
+                      <div
+                        className="rounded-xl border flex items-center flex-shrink-0"
+                        style={{
+                          backgroundColor: theme.is_dark ? '#451A03' : '#FFFBEB',
+                          borderColor: '#F59E0B',
+                          padding: `${ptFixed(8)} ${ptFixed(16)}`,
+                          fontSize: ptFixed(11.8),
+                          color: theme.is_dark ? '#FEF3C7' : '#78350F',
+                        }}
+                      >
+                        <span className="truncate">
+                          <strong style={{ color: theme.is_dark ? '#FCD34D' : '#B45309' }}>
+                            GỢI Ý TÌM SỐ LIỆU:{' '}
+                          </strong>
+                          {slide.researchSuggestion.missing_data}
+                          {slide.researchSuggestion.suggested_sources?.length
+                            ? ` • Nguồn: ${slide.researchSuggestion.suggested_sources.slice(0, 2).join(', ')}`
+                            : ''}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* CHART LAYOUT (SVG Bar / Line / Pie + Key Insights) */}
+              {slide.layout === 'chart' && slide.chartData && (() => {
+                const cd = slide.chartData;
+                const hasRight =
+                  slide.items.length > 0 ||
+                  Boolean(slide.isDataPlaceholder && slide.researchSuggestion);
+                const insItems = slide.items.slice(0, 3);
+                const sizes = computeAdaptivePt(insItems, 16.5, 14.2, 200, 320, false);
+
+                return (
+                  <div
+                    className="grid h-full"
+                    style={{
+                      gridTemplateColumns: hasRight ? '1.6fr 1fr' : '1fr',
+                      gap: ptFixed(18),
+                    }}
+                  >
+                    {/* Left Chart Card */}
+                    <div
+                      className={`rounded-2xl border flex flex-col overflow-hidden ${animClass(1).className}`}
+                      style={{
+                        ...animClass(1).style,
+                        backgroundColor: theme.card_bg,
+                        borderColor: slide.isDataPlaceholder ? '#F59E0B' : theme.card_border,
+                        padding: `${ptFixed(14)} ${ptFixed(18)}`,
+                        gap: ptFixed(6),
+                      }}
+                    >
+                      {cd.title && (
+                        <div
+                          className="font-bold flex-shrink-0 truncate"
+                          style={{
+                            color: textColorOverride || theme.text_primary,
+                            fontSize: pt(14.5),
+                          }}
+                        >
+                          {cd.title}
+                          {cd.unit ? ` (${cd.unit})` : ''}
+                        </div>
+                      )}
+                      <div className="flex-1 min-h-0">
+                        <SlideChartVisual chartData={cd} theme={theme} />
+                      </div>
+                      {cd.source_note && (
+                        <div
+                          className="italic flex-shrink-0 truncate"
+                          style={{ color: theme.text_secondary, fontSize: ptFixed(10.5) }}
+                        >
+                          {cd.source_note}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Right Key Insights + Research Hint */}
+                    {hasRight && (
+                      <div
+                        className={`rounded-2xl border flex flex-col justify-between overflow-hidden ${animClass(2).className}`}
+                        style={{
+                          ...animClass(2).style,
+                          backgroundColor: theme.card_bg,
+                          borderColor: theme.card_border,
+                          padding: `${ptFixed(16)} ${ptFixed(18)}`,
+                          gap: ptFixed(10),
+                        }}
+                      >
+                        <div className="flex flex-col min-h-0 overflow-hidden" style={{ gap: ptFixed(10) }}>
+                          <div>
+                            <span
+                              className="inline-block rounded-full font-extrabold uppercase tracking-wider"
+                              style={{
+                                backgroundColor: theme.badge_bg,
+                                color: theme.badge_text,
+                                fontSize: ptFixed(10.5),
+                                padding: `${ptFixed(3.5)} ${ptFixed(12)}`,
+                              }}
+                            >
+                              PHÂN TÍCH &amp; NHẬN ĐỊNH
+                            </span>
+                          </div>
+                          <div className="flex flex-col overflow-hidden" style={{ gap: ptFixed(10) }}>
+                            {insItems.map((item, idx) => {
+                              const gIdx = slide.chunkOffset + idx;
+                              return (
+                                <div key={idx} className="flex flex-col" style={{ gap: ptFixed(4) }}>
+                                  <div
+                                    className="font-bold leading-snug"
+                                    style={{
+                                      color: textColorOverride || theme.text_primary,
+                                      fontSize: pt(Math.max(15, sizes.titlePt)),
+                                    }}
+                                  >
+                                    <InlineEditableText
+                                      editable={editable}
+                                      value={item.title}
+                                      onChange={(v) =>
+                                        mutateSubItem(slide.chIdx, slide.secIdx, gIdx, (x) => ({
+                                          ...x,
+                                          title: v,
+                                        }))
+                                      }
+                                    />
+                                  </div>
+                                  {item.details.slice(0, 3).map((d, di) => (
+                                    <div
+                                      key={di}
+                                      className="flex items-start leading-snug"
+                                      style={{
+                                        color: textColorOverride || theme.text_secondary,
+                                        fontSize: pt(Math.max(13.5, sizes.detailPt)),
+                                        gap: ptFixed(7),
+                                      }}
+                                    >
+                                      <span style={{ color: theme.secondary, fontWeight: 700 }}>▸</span>
+                                      <InlineEditableText
+                                        editable={editable}
+                                        multiline
+                                        className="flex-1"
+                                        value={d.replace(/^[•\-*\s]+/, '')}
+                                        onChange={(v) =>
+                                          mutateSubItem(slide.chIdx, slide.secIdx, gIdx, (x) => {
+                                            const dets = [...x.details];
+                                            dets[di] = v;
+                                            return { ...x, details: dets };
+                                          })
+                                        }
+                                      />
+                                    </div>
+                                  ))}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {slide.isDataPlaceholder && slide.researchSuggestion && (
+                          <div
+                            className="rounded-xl border flex-shrink-0"
+                            style={{
+                              backgroundColor: theme.is_dark ? '#451A03' : '#FFFBEB',
+                              borderColor: '#F59E0B',
+                              padding: `${ptFixed(9)} ${ptFixed(12)}`,
+                              fontSize: ptFixed(11),
+                              color: theme.is_dark ? '#FEF3C7' : '#78350F',
+                            }}
+                          >
+                            <div
+                              className="font-extrabold"
+                              style={{ color: theme.is_dark ? '#FCD34D' : '#B45309' }}
+                            >
+                              ★ GỢI Ý TÌM SỐ LIỆU THẬT
+                            </div>
+                            <div className="leading-snug mt-0.5 line-clamp-3">
+                              {slide.researchSuggestion.missing_data}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* TABLE LAYOUT (Structured Editable Research Table) */}
+              {slide.layout === 'table' && slide.tableData && (() => {
+                const td = slide.tableData;
+                const headers = td.headers.slice(0, 6);
+                const rows = td.rows.slice(0, 7);
+                const nCols = headers.length;
+                const headerPt = nCols <= 4 ? 14.5 : 13;
+                const cellPt = rows.length <= 4 && nCols <= 4 ? 14 : 12.8;
+                const altBg = theme.is_dark ? '#1E293B' : theme.badge_bg;
+                const showRs = Boolean(slide.isDataPlaceholder && slide.researchSuggestion);
+
+                return (
+                  <div className="flex flex-col h-full justify-between overflow-hidden" style={{ gap: ptFixed(10) }}>
+                    <div
+                      className={`rounded-2xl border overflow-hidden flex-1 min-h-0 flex flex-col ${animClass(1).className}`}
+                      style={{
+                        ...animClass(1).style,
+                        borderColor: theme.card_border,
+                        backgroundColor: theme.card_bg,
+                      }}
+                    >
+                      <table className="w-full h-full border-collapse table-auto">
+                        <thead>
+                          <tr style={{ backgroundColor: theme.primary }}>
+                            {headers.map((h, cIdx) => (
+                              <th
+                                key={cIdx}
+                                className="relative group/colhdr text-left font-bold align-middle"
+                                style={{
+                                  color: isLightHex(theme.primary) ? '#0F172A' : '#FFFFFF',
+                                  fontSize: pt(headerPt),
+                                  padding: `${ptFixed(11)} ${ptFixed(14)}`,
+                                }}
+                              >
+                                <InlineEditableText
+                                  editable={editable}
+                                  value={h}
+                                  onChange={(v) =>
+                                    mutateSection(slide.chIdx, slide.secIdx, (s) => {
+                                      if (!s.table_data) return s;
+                                      const nextH = [...s.table_data.headers];
+                                      nextH[cIdx] = v;
+                                      return { ...s, table_data: { ...s.table_data, headers: nextH } };
+                                    })
+                                  }
+                                />
+                                {editable && headers.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      deleteTableCol(slide.chIdx, slide.secIdx, cIdx);
+                                    }}
+                                    title="Xóa cột này"
+                                    className="opacity-0 group-hover/colhdr:opacity-100 absolute top-1 right-1 w-4 h-4 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center transition-opacity"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rows.map((row, rIdx) => (
+                            <tr
+                              key={rIdx}
+                              className="group/trow"
+                              style={{
+                                backgroundColor: rIdx % 2 === 1 ? altBg : theme.card_bg,
+                                borderTop: `1px solid ${theme.card_border}`,
+                              }}
+                            >
+                              {headers.map((_, cIdx) => (
+                                <td
+                                  key={cIdx}
+                                  className={`relative align-middle leading-snug ${cIdx === 0 ? 'font-bold' : ''}`}
+                                  style={{
+                                    fontSize: pt(cellPt),
+                                    padding: `${ptFixed(9)} ${ptFixed(14)}`,
+                                    color:
+                                      cIdx === 0
+                                        ? theme.is_dark
+                                          ? theme.accent
+                                          : theme.primary
+                                        : textColorOverride || theme.text_primary,
+                                  }}
+                                >
+                                  <InlineEditableText
+                                    editable={editable}
+                                    multiline
+                                    value={row[cIdx] || ''}
+                                    onChange={(v) =>
+                                      mutateSection(slide.chIdx, slide.secIdx, (s) => {
+                                        if (!s.table_data) return s;
+                                        const nextRows = s.table_data.rows.map((r, ri) => {
+                                          if (ri !== rIdx) return r;
+                                          const copy = [...r];
+                                          copy[cIdx] = v;
+                                          return copy;
+                                        });
+                                        return { ...s, table_data: { ...s.table_data, rows: nextRows } };
+                                      })
+                                    }
+                                  />
+                                  {editable && cIdx === headers.length - 1 && rows.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        deleteTableRow(slide.chIdx, slide.secIdx, rIdx);
+                                      }}
+                                      title="Xóa hàng này"
+                                      className="opacity-0 group-hover/trow:opacity-100 absolute top-1/2 -translate-y-1/2 right-1.5 w-4 h-4 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center transition-opacity"
+                                    >
+                                      <X className="w-2.5 h-2.5" />
+                                    </button>
+                                  )}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {td.caption && (
+                      <div
+                        className="italic flex-shrink-0 truncate"
+                        style={{ color: theme.text_secondary, fontSize: ptFixed(12) }}
+                      >
+                        {td.caption}
+                      </div>
+                    )}
+
+                    {showRs && slide.researchSuggestion && (
+                      <div
+                        className="rounded-xl border flex items-center flex-shrink-0"
+                        style={{
+                          backgroundColor: theme.is_dark ? '#451A03' : '#FFFBEB',
+                          borderColor: '#F59E0B',
+                          padding: `${ptFixed(8)} ${ptFixed(14)}`,
+                          fontSize: ptFixed(11.5),
+                          color: theme.is_dark ? '#FEF3C7' : '#78350F',
+                        }}
+                      >
+                        <span className="truncate">
+                          <strong style={{ color: theme.is_dark ? '#FCD34D' : '#B45309' }}>
+                            GỢI Ý SỐ LIỆU:{' '}
+                          </strong>
+                          {slide.researchSuggestion.missing_data}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* TIMELINE LAYOUT (Horizontal Progression with Aligned Cards) */}
+              {slide.layout === 'timeline' && (() => {
+                const milestones = slide.items.slice(0, 5);
+                const n = Math.max(1, milestones.length);
+                const baseT = n <= 3 ? 18 : n === 4 ? 16.5 : 15;
+                const baseD = n <= 3 ? 15.5 : n === 4 ? 14.2 : 13.5;
+                const sizes = computeAdaptivePt(milestones, baseT, baseD);
+                const accentCycle = [theme.primary, theme.secondary, theme.accent];
+
+                return (
+                  <div className="flex flex-col h-full" style={{ gap: ptFixed(12) }}>
+                    {/* Top Horizontal Node Track */}
+                    <div
+                      className="relative grid flex-shrink-0 items-center"
+                      style={{
+                        gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))`,
+                        columnGap: ptFixed(n <= 4 ? 16 : 12),
+                      }}
+                    >
+                      {n > 1 && (
+                        <div
+                          className="absolute left-0 right-0"
+                          style={{
+                            top: '50%',
+                            height: ptFixed(3),
+                            backgroundColor: theme.card_border,
+                            marginLeft: `${50 / n}%`,
+                            marginRight: `${50 / n}%`,
+                          }}
+                        />
+                      )}
+                      {milestones.map((item, idx) => {
+                        const acc = accentCycle[idx % accentCycle.length];
+                        const nodeLbl = (item.label || `GĐ ${idx + 1}`).trim();
+                        return (
+                          <div key={idx} className="relative z-10 flex justify-center">
+                            <span
+                              className="rounded-full font-extrabold text-white uppercase tracking-wide shadow-xs"
+                              style={{
+                                backgroundColor: acc,
+                                fontSize: ptFixed(12),
+                                padding: `${ptFixed(5)} ${ptFixed(14)}`,
+                              }}
+                            >
+                              {nodeLbl}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Synchronized Milestone Cards */}
+                    <div
+                      className="grid flex-1 min-h-0"
+                      style={{
+                        gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))`,
+                        gridTemplateRows: 'auto 1fr',
+                        columnGap: ptFixed(n <= 4 ? 16 : 12),
+                        rowGap: 0,
+                      }}
+                    >
+                      {milestones.map((item, idx) => {
+                        const gIdx = slide.chunkOffset + idx;
+                        const a = animClass(idx + 1);
+                        const acc = accentCycle[idx % accentCycle.length];
+
+                        return (
+                          <div
+                            key={idx}
+                            className={`relative group/tl rounded-2xl border overflow-hidden ${a.className}`}
+                            style={{
+                              ...a.style,
+                              gridRow: '1 / span 2',
+                              display: 'grid',
+                              gridTemplateRows: 'subgrid',
+                              backgroundColor: theme.card_bg,
+                              borderColor: theme.card_border,
+                              borderTopWidth: ptFixed(5),
+                              borderTopColor: acc,
+                              padding: `${ptFixed(14)} ${ptFixed(16)}`,
+                            }}
+                          >
+                            {editable && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  deleteSubItem(slide.chIdx, slide.secIdx, gIdx);
+                                }}
+                                title="Xóa mốc này"
+                                className="opacity-0 group-hover/tl:opacity-100 absolute top-2 right-2 z-20 w-5 h-5 rounded-full bg-red-500 hover:bg-red-600 text-white shadow flex items-center justify-center transition-opacity"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                            <div
+                              className="font-bold leading-snug border-b"
+                              style={{
+                                color: textColorOverride || theme.text_primary,
+                                fontSize: pt(sizes.titlePt),
+                                paddingBottom: ptFixed(9),
+                                marginBottom: ptFixed(10),
+                                borderColor: theme.card_border,
+                              }}
+                            >
+                              <InlineEditableText
+                                editable={editable}
+                                value={item.title}
+                                onChange={(v) =>
+                                  mutateSubItem(slide.chIdx, slide.secIdx, gIdx, (it) => ({
+                                    ...it,
+                                    title: v,
+                                  }))
+                                }
+                              />
+                            </div>
+                            <div className="flex flex-col overflow-hidden min-h-0" style={{ gap: ptFixed(7) }}>
+                              {item.details.slice(0, 4).map((d, di) => (
+                                <div
+                                  key={di}
+                                  className="flex items-start leading-snug"
+                                  style={{
+                                    color: textColorOverride || theme.text_secondary,
+                                    fontSize: pt(sizes.detailPt),
+                                    gap: ptFixed(6),
+                                  }}
+                                >
+                                  <span style={{ color: theme.secondary, fontWeight: 700 }}>▸</span>
+                                  <InlineEditableText
+                                    editable={editable}
+                                    multiline
+                                    className="flex-1"
+                                    value={d.replace(/^[•\-*\s]+/, '')}
+                                    onChange={(v) =>
+                                      mutateSubItem(slide.chIdx, slide.secIdx, gIdx, (it) => {
+                                        const dets = [...it.details];
+                                        dets[di] = v;
+                                        return { ...it, details: dets };
+                                      })
+                                    }
+                                  />
+                                </div>
+                              ))}
+                              {item.highlight && (
+                                <div
+                                  className="font-bold leading-snug mt-auto"
+                                  style={{
+                                    color: theme.is_dark ? theme.accent : theme.primary,
+                                    fontSize: pt(Math.max(13, sizes.detailPt - 0.8)),
+                                  }}
+                                >
+                                  ★ {item.highlight}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* CARDS LAYOUT */}
               {slide.layout === 'cards' && (() => {
                 const isSingleRow = slide.items.length <= 3;
@@ -1326,7 +2487,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                             return (
                               <div
                                 key={localIdx}
-                                className={`rounded-2xl border overflow-hidden group/card ${a.className}`}
+                                className={`relative rounded-2xl border overflow-hidden group/card ${a.className}`}
                                 style={{
                                   ...a.style,
                                   gridRow: rowHasHl ? '1 / span 3' : '1 / span 2',
@@ -1339,6 +2500,19 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                   padding: `${ptFixed(isSingleRow ? 16 : 11)} ${ptFixed(isSingleRow ? 20 : 18)}`,
                                 }}
                               >
+                                {editable && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      deleteSubItem(slide.chIdx, slide.secIdx, globalItemIdx);
+                                    }}
+                                    title="Xóa thẻ này"
+                                    className="opacity-0 group-hover/card:opacity-100 absolute top-2 right-2 z-20 w-5 h-5 rounded-full bg-red-500 hover:bg-red-600 text-white shadow flex items-center justify-center transition-opacity"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
                                 {/* ZONE 1: Header */}
                                 <div
                                   className="flex items-center border-b"
@@ -1388,7 +2562,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                   {item.details.map((d, di) => (
                                     <div
                                       key={di}
-                                      className="flex items-start leading-snug"
+                                      className="group/det flex items-start leading-snug"
                                       style={{
                                         color: textColorOverride || theme.text_secondary,
                                         fontSize: pt(sizes.detailPt),
@@ -1409,6 +2583,19 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                           })
                                         }
                                       />
+                                      {editable && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            deleteSubItemDetail(slide.chIdx, slide.secIdx, globalItemIdx, di);
+                                          }}
+                                          title="Xóa dòng này"
+                                          className="opacity-0 group-hover/det:opacity-100 text-red-400 hover:text-red-600 p-0.5 flex-shrink-0 transition-opacity"
+                                        >
+                                          <X className="w-3 h-3" />
+                                        </button>
+                                      )}
                                     </div>
                                   ))}
                                   {editable && (
@@ -1491,7 +2678,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                       return (
                         <div
                           key={idx}
-                          className={`rounded-2xl border flex items-center overflow-hidden ${a.className}`}
+                          className={`relative group/step rounded-2xl border flex items-center overflow-hidden ${a.className}`}
                           style={{
                             ...a.style,
                             backgroundColor: theme.card_bg,
@@ -1500,6 +2687,19 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                             gap: ptFixed(16),
                           }}
                         >
+                          {editable && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                deleteSubItem(slide.chIdx, slide.secIdx, globalItemIdx);
+                              }}
+                              title="Xóa bước này"
+                              className="opacity-0 group-hover/step:opacity-100 absolute top-2 right-2 z-20 w-5 h-5 rounded-full bg-red-500 hover:bg-red-600 text-white shadow flex items-center justify-center transition-opacity"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
                           <div
                             className="rounded-xl flex items-center justify-center font-extrabold text-white flex-shrink-0"
                             style={{
@@ -1581,7 +2781,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                       return (
                         <div
                           key={idx}
-                          className={`rounded-2xl border overflow-hidden ${a.className}`}
+                          className={`relative group/cmp rounded-2xl border overflow-hidden ${a.className}`}
                           style={{
                             ...a.style,
                             gridRow: rowHasHl ? '1 / span 3' : '1 / span 2',
@@ -1591,6 +2791,19 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                             borderColor: theme.card_border,
                           }}
                         >
+                          {editable && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                deleteSubItem(slide.chIdx, slide.secIdx, globalItemIdx);
+                              }}
+                              title="Xóa cột so sánh này"
+                              className="opacity-0 group-hover/cmp:opacity-100 absolute top-2 right-2 z-20 w-5 h-5 rounded-full bg-red-500 hover:bg-red-600 text-white shadow flex items-center justify-center transition-opacity"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
                           <div
                             className="text-white font-bold leading-snug flex items-center"
                             style={{
@@ -1730,7 +2943,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                         return (
                           <div
                             key={cIdx}
-                            className={`rounded-2xl border overflow-hidden group/col ${a.className}`}
+                            className={`relative rounded-2xl border overflow-hidden group/col ${a.className}`}
                             style={{
                               ...a.style,
                               gridRow: rowHasHl ? '1 / span 3' : '1 / span 2',
@@ -1743,6 +2956,19 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                               padding: `${ptFixed(20)} ${ptFixed(26)}`,
                             }}
                           >
+                            {editable && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  deleteSubItem(slide.chIdx, slide.secIdx, gIdx);
+                                }}
+                                title="Xóa cột này"
+                                className="opacity-0 group-hover/col:opacity-100 absolute top-2 right-2 z-20 w-5 h-5 rounded-full bg-red-500 hover:bg-red-600 text-white shadow flex items-center justify-center transition-opacity"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
                             <div
                               className="flex items-center border-b"
                               style={{
@@ -1790,7 +3016,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                               {item.details.map((d, di) => (
                                 <div
                                   key={di}
-                                  className="flex items-start leading-snug"
+                                  className="group/det flex items-start leading-snug"
                                   style={{
                                     color: textColorOverride || theme.text_secondary,
                                     fontSize: pt(sizes.detailPt),
@@ -1811,6 +3037,19 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                       })
                                     }
                                   />
+                                  {editable && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        deleteSubItemDetail(slide.chIdx, slide.secIdx, gIdx, di);
+                                      }}
+                                      title="Xóa dòng này"
+                                      className="opacity-0 group-hover/det:opacity-100 text-red-400 hover:text-red-600 p-0.5 flex-shrink-0 transition-opacity"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  )}
                                 </div>
                               ))}
                               {editable && (
@@ -2031,7 +3270,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                         return (
                           <div
                             key={idx}
-                            className={`rounded-2xl border overflow-hidden ${a.className}`}
+                            className={`relative group/hlcard rounded-2xl border overflow-hidden ${a.className}`}
                             style={{
                               ...a.style,
                               gridRow: '1 / span 2',
@@ -2042,6 +3281,19 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                               padding: `${ptFixed(18)} ${ptFixed(24)}`,
                             }}
                           >
+                            {editable && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  deleteSubItem(slide.chIdx, slide.secIdx, gIdx);
+                                }}
+                                title="Xóa thẻ này"
+                                className="opacity-0 group-hover/hlcard:opacity-100 absolute top-2 right-2 z-20 w-5 h-5 rounded-full bg-red-500 hover:bg-red-600 text-white shadow flex items-center justify-center transition-opacity"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
                             <div
                               className="font-bold leading-snug border-b flex items-center"
                               style={{
@@ -2139,8 +3391,22 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                       return (
                         <div
                           key={idx}
+                          className="relative group/bitem"
                           style={{ display: 'flex', flexDirection: 'column', gap: ptFixed(7) }}
                         >
+                          {editable && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                deleteSubItem(slide.chIdx, slide.secIdx, gIdx);
+                              }}
+                              title="Xóa nhóm ý này"
+                              className="opacity-0 group-hover/bitem:opacity-100 absolute -top-1 right-0 w-5 h-5 rounded-full bg-red-500 hover:bg-red-600 text-white shadow flex items-center justify-center transition-opacity"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
                           <div
                             className="font-bold leading-snug"
                             style={{
@@ -2234,29 +3500,78 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
             className="flex-1 flex flex-col items-center justify-center text-center"
             style={{ padding: ptFixed(48), gap: ptFixed(20) }}
           >
-            <h2
-              {...animClass(0)}
-              className="font-extrabold tracking-wide"
-              style={{ color: textColorOverride || theme.cover_text, fontSize: pt(44) }}
-            >
-              CẢM ƠN ĐÃ LẮNG NGHE!
-            </h2>
-            <div
-              {...animClass(1)}
-              className="rounded-full"
-              style={{ backgroundColor: theme.accent, height: ptFixed(6), width: ptFixed(140) }}
-            />
-            <div
-              {...animClass(1)}
-              className="font-bold"
-              style={{ color: textColorOverride || theme.cover_muted, fontSize: pt(22) }}
-            >
-              {slide.title}
-            </div>
-            {slide.meta && (
-              <div {...animClass(2)} style={{ color: theme.cover_muted, fontSize: pt(15.5) }}>
-                {slide.meta}
-              </div>
+            {!isHidden('closing_title') && (
+              <EditableSlideBlock
+                editable={editable}
+                deleteTitle="Xóa lời cảm ơn"
+                onDelete={() => hideSlideBlock(slide.id, 'closing_title')}
+                {...blockDragProps('closing_title')}
+              >
+                <h2
+                  {...animClass(0)}
+                  className="font-extrabold tracking-wide"
+                  style={{ color: textColorOverride || coverTextColor, fontSize: pt(44) }}
+                >
+                  <InlineEditableText
+                    editable={editable}
+                    value={customTexts.closing_title ?? 'CẢM ƠN ĐÃ LẮNG NGHE!'}
+                    onChange={(v) => setSlideCustomText(slide.id, 'closing_title', v)}
+                  />
+                </h2>
+              </EditableSlideBlock>
+            )}
+            {!isHidden('closing_divider') && (
+              <EditableSlideBlock
+                editable={editable}
+                inline
+                deleteTitle="Xóa thanh gạch ngang"
+                onDelete={() => hideSlideBlock(slide.id, 'closing_divider')}
+                {...blockDragProps('closing_divider')}
+                style={{ padding: `${ptFixed(4)} 0` }}
+              >
+                <div
+                  {...animClass(1)}
+                  className="rounded-full"
+                  style={{ backgroundColor: theme.accent, height: ptFixed(6), width: ptFixed(140) }}
+                />
+              </EditableSlideBlock>
+            )}
+            {!isHidden('closing_subtitle') && (
+              <EditableSlideBlock
+                editable={editable}
+                deleteTitle="Xóa tên bài giảng"
+                onDelete={() => hideSlideBlock(slide.id, 'closing_subtitle')}
+                {...blockDragProps('closing_subtitle')}
+              >
+                <div
+                  {...animClass(1)}
+                  className="font-bold"
+                  style={{ color: textColorOverride || coverMutedColor, fontSize: pt(22) }}
+                >
+                  <InlineEditableText
+                    editable={editable}
+                    value={customTexts.closing_subtitle ?? slide.title}
+                    onChange={(v) => setSlideCustomText(slide.id, 'closing_subtitle', v)}
+                  />
+                </div>
+              </EditableSlideBlock>
+            )}
+            {!isHidden('closing_meta') && (slide.meta || editable) && (
+              <EditableSlideBlock
+                editable={editable}
+                deleteTitle="Xóa dòng thông tin cuối"
+                onDelete={() => hideSlideBlock(slide.id, 'closing_meta')}
+                {...blockDragProps('closing_meta')}
+              >
+                <div {...animClass(2)} style={{ color: coverMutedColor, fontSize: pt(15.5) }}>
+                  <InlineEditableText
+                    editable={editable}
+                    placeholder="Thêm thông tin liên hệ / Q&A..."
+                    value={customTexts.closing_meta ?? slide.meta}
+                    onChange={(v) => setSlideCustomText(slide.id, 'closing_meta', v)}
+                  />
+                </div>
+              </EditableSlideBlock>
             )}
           </div>
         )}
@@ -2285,10 +3600,10 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                 fontSize: ptFixed(11),
               }}
             >
-              <span className="truncate max-w-[70%]" style={{ color: theme.text_secondary }}>
+              <span className="truncate max-w-[70%]" style={{ color: contentSubColor }}>
                 {plan.title || 'Giáo Án Số Hóa AI'}
               </span>
-              <span className="font-bold" style={{ color: theme.primary }}>
+              <span className="font-bold" style={{ color: contentOnDarkSolid ? '#F8FAFC' : theme.primary }}>
                 {String(slideNumber).padStart(2, '0')} / {String(slides.length).padStart(2, '0')}
               </span>
             </div>
@@ -2527,12 +3842,11 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
             </button>
           ))}
 
-          <input
-            type="color"
+          <RgbColorPickerButton
+            showActiveDot
             value={currentOverride.text_color || activeTheme.text_primary}
-            onChange={(e) => updateSlideOverride(currentSlide.id, { text_color: e.target.value })}
-            className="w-7 h-7 rounded-lg border border-slate-200 cursor-pointer p-0.5"
-            title="Đổi màu chữ slide"
+            onChange={(hex) => updateSlideOverride(currentSlide.id, { text_color: hex })}
+            title="Đổi màu chữ toàn slide (RGB)"
           />
         </div>
 
@@ -2564,7 +3878,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
       {/* 3-PANE POWERPOINT STUDIO WORKSPACE */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
         {/* LEFT PANE: SLIDE DECK MANAGER */}
-        <div className="xl:col-span-2 bg-white rounded-2xl border border-slate-200 shadow-sm p-3 space-y-2.5">
+        <div className="xl:col-span-2 bg-white rounded-2xl border border-slate-200 shadow-sm p-3 space-y-2.5 xl:sticky xl:top-20">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
               Slides ({slides.length})
@@ -2597,6 +3911,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
               return (
                 <div
                   key={s.id}
+                  data-slide-thumb={s.id}
                   onClick={() => setCurrentIdx(idx)}
                   className={`flex-shrink-0 w-40 xl:w-full rounded-xl border-2 p-2 cursor-pointer transition-all group ${
                     active
@@ -2661,6 +3976,13 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                   <div className="text-[11px] font-semibold text-slate-800 line-clamp-2 leading-tight">
                     {label}
                   </div>
+                  {s.kind === 'content' && s.isDataPlaceholder && (
+                    <div className="mt-1">
+                      <span className="inline-block px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-extrabold uppercase tracking-wide">
+                        ★ Mẫu số liệu
+                      </span>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -2674,7 +3996,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
             <div>
               {editMode ? (
                 <span>
-                  <strong className="text-blue-700">Chế độ Sửa:</strong> Nhấp trực tiếp lên chữ để sửa • Kéo thả các đối tượng đã chèn • Phím <kbd className="px-1 bg-white border rounded">←</kbd> <kbd className="px-1 bg-white border rounded">→</kbd> chuyển slide
+                  <strong className="text-blue-700">Chế độ Sửa:</strong> Nhấp trực tiếp lên chữ để sửa • Kéo thả mọi khối • Phím <kbd className="px-1 bg-white border rounded">↑</kbd> <kbd className="px-1 bg-white border rounded">↓</kbd> <kbd className="px-1 bg-white border rounded">←</kbd> <kbd className="px-1 bg-white border rounded">→</kbd> chuyển slide
                 </span>
               ) : isClickMode ? (
                 <span className="inline-flex items-center text-blue-600 font-semibold">
@@ -2727,13 +4049,19 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                 <StickyNote className="w-3.5 h-3.5 text-amber-500" />
                 <span>Ghi chú thuyết trình (Speaker Notes — xuất vào Notes của PowerPoint)</span>
               </label>
-              {currentOverride.speaker_notes && (
-                <span className="text-[10px] font-semibold text-emerald-600">Đã lưu</span>
+              {(currentOverride.speaker_notes ||
+                (currentSlide.kind === 'content' && currentSlide.speakerNotes)) && (
+                <span className="text-[10px] font-semibold text-emerald-600">
+                  {currentOverride.speaker_notes ? 'Đã lưu' : 'Gợi ý từ AI'}
+                </span>
               )}
             </div>
             <textarea
               rows={2}
-              value={currentOverride.speaker_notes || ''}
+              value={
+                currentOverride.speaker_notes ??
+                (currentSlide.kind === 'content' ? currentSlide.speakerNotes || '' : '')
+              }
               onChange={(e) =>
                 updateSlideOverride(currentSlide.id, { speaker_notes: e.target.value })
               }
@@ -2744,24 +4072,78 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
         </div>
 
         {/* RIGHT PANE: POWERPOINT INSPECTOR */}
-        <div className="xl:col-span-3">
+        <div className="xl:col-span-3 xl:sticky xl:top-20 xl:max-h-[calc(100vh-110px)] xl:overflow-y-auto pr-0.5">
           <SlideInspector
             slideId={currentSlide.id}
             slideKind={currentSlide.kind}
             currentLayout={currentSlide.kind === 'content' ? currentSlide.layout : undefined}
+            section={
+              currentSlide.kind === 'content'
+                ? plan.chapters[currentSlide.chIdx]?.sections[currentSlide.secIdx]
+                : undefined
+            }
             globalStyle={plan.style}
             override={currentOverride}
             selectedElement={selectedElement}
             onUpdateOverride={(patch) => updateSlideOverride(currentSlide.id, patch)}
             onResetOverride={resetCurrentOverride}
-            onUpdateGlobalStyle={updateGlobalStyle}
+            onApplyBackgroundToAll={applyBackgroundToAll}
+            onClearCustomBackground={clearCustomBackground}
+            onApplyEffectsToAll={applyEffectsToAll}
+            onUpdateSection={
+              currentSlide.kind === 'content'
+                ? (updater) => mutateSection(currentSlide.chIdx, currentSlide.secIdx, updater)
+                : undefined
+            }
             onChangeLayout={
               currentSlide.kind === 'content'
                 ? (layout) =>
-                    mutateSection(currentSlide.chIdx, currentSlide.secIdx, (s) => ({
-                      ...s,
-                      layout,
-                    }))
+                    mutateSection(currentSlide.chIdx, currentSlide.secIdx, (s) => {
+                      const next: SectionItem = { ...s, layout };
+                      if (
+                        layout === 'chart' &&
+                        (!next.chart_data || !next.chart_data.categories?.length)
+                      ) {
+                        next.chart_data = {
+                          chart_type: 'bar',
+                          title: next.header || 'Biểu đồ minh họa',
+                          unit: '%',
+                          categories: ['Nhóm A', 'Nhóm B', 'Nhóm C', 'Nhóm D'],
+                          series: [{ name: 'Tỷ lệ (%)', values: [35, 58, 72, 85] }],
+                          source_note: 'Số liệu minh họa — nhấp bảng bên phải để chỉnh sửa',
+                        };
+                      }
+                      if (
+                        layout === 'table' &&
+                        (!next.table_data || !next.table_data.headers?.length)
+                      ) {
+                        next.table_data = {
+                          headers: ['Tiêu chí', 'Đặc điểm chính', 'Ghi chú'],
+                          rows: (next.items.length
+                            ? next.items.slice(0, 4).map((it) => [
+                                it.title,
+                                it.details[0] || '...',
+                                it.highlight || it.details[1] || '—',
+                              ])
+                            : [
+                                ['Tiêu chí 1', 'Mô tả ngắn gọn', 'Ghi chú'],
+                                ['Tiêu chí 2', 'Mô tả ngắn gọn', 'Ghi chú'],
+                              ]),
+                          caption: 'Bảng tổng hợp — nhấp vào từng ô trên slide để chỉnh sửa',
+                        };
+                      }
+                      if (
+                        layout === 'stats_kpi' &&
+                        (!next.kpi_metrics || !next.kpi_metrics.length)
+                      ) {
+                        next.kpi_metrics = [
+                          { value: '75%', label: 'Chỉ số thứ nhất', description: 'Nhấp để chỉnh sửa nội dung', trend: '+12%' },
+                          { value: '2.4x', label: 'Chỉ số thứ hai', description: 'Nhấp để chỉnh sửa nội dung', trend: 'Tăng trưởng' },
+                          { value: '90%', label: 'Chỉ số thứ ba', description: 'Nhấp để chỉnh sửa nội dung', trend: 'Mục tiêu' },
+                        ];
+                      }
+                      return next;
+                    })
                 : undefined
             }
             onAddContentItem={
@@ -2819,7 +4201,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
               <ChevronRight className="w-4 h-4" />
             </button>
             <span className="text-slate-400 hidden sm:inline">
-              • Phím ← / → / Space để chuyển • ESC để thoát
+              • Phím ↑ / ↓ / ← / → / Space để chuyển • ESC để thoát
             </span>
             <button
               type="button"

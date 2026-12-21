@@ -184,3 +184,4 @@ Toàn bộ luật OCR, đánh số liền mạch, giới hạn mật độ chữ
 
 - **Kiến trúc hệ thống & Thiết kế kỹ thuật**: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - **Tài liệu REST API**: [`docs/API.md`](docs/API.md)
+- **Tích hợp MCP Server (Antigravity / Cursor / Claude Desktop)**: [`docs/MCP.md`](docs/MCP.md)

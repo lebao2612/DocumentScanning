@@ -54,6 +54,7 @@ export const LessonEditor: React.FC<LessonEditorProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'structure' | 'theme' | 'preview'>('preview');
   const [format, setFormat] = useState<OutputFormat>('pptx');
+  const [jumpToSlideId, setJumpToSlideId] = useState<string | null>(null);
   const [collapsedChapters, setCollapsedChapters] = useState<Record<number, boolean>>({});
   const [past, setPast] = useState<LessonPlan[]>([]);
   const [future, setFuture] = useState<LessonPlan[]>([]);
@@ -85,7 +86,32 @@ export const LessonEditor: React.FC<LessonEditorProps> = ({
   };
 
   const updateStyle = (style: PresentationStyle) => {
-    commitPlanChange({ ...plan, style });
+    const themeChanged = style.theme_id !== plan.style.theme_id;
+    const transChanged = style.transition !== plan.style.transition;
+    const animChanged = style.animation !== plan.style.animation;
+
+    // When changing global theme or effects from Tab 2, clear conflicting per-slide overrides atomically
+    let nextOverrides = plan.slide_overrides;
+    if ((themeChanged || transChanged || animChanged) && plan.slide_overrides) {
+      const cleaned: typeof plan.slide_overrides = {};
+      Object.entries(plan.slide_overrides).forEach(([k, v]) => {
+        cleaned[k] = {
+          ...v,
+          ...(themeChanged ? { theme_id: null, custom_bg_color: null, custom_bg_image: null } : {}),
+          ...(transChanged ? { transition: null } : {}),
+          ...(animChanged ? { animation: null } : {}),
+        };
+      });
+      nextOverrides = cleaned;
+    }
+
+    commitPlanChange({
+      ...plan,
+      style: themeChanged
+        ? { ...style, custom_bg_color: null, custom_bg_image: null }
+        : style,
+      slide_overrides: nextOverrides,
+    });
   };
 
   const updateChapters = (chapters: ChapterItem[]) => {
@@ -554,6 +580,56 @@ export const LessonEditor: React.FC<LessonEditorProps> = ({
                             className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-600 outline-none focus:border-blue-400"
                           />
 
+                          {/* Visual Research Data Summary Banner (for chart / table / stats_kpi slides) */}
+                          {(sec.chart_data ||
+                            sec.table_data ||
+                            (sec.kpi_metrics && sec.kpi_metrics.length > 0) ||
+                            sec.is_data_placeholder) && (
+                            <div
+                              className={`rounded-xl px-3.5 py-2.5 border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                                sec.is_data_placeholder
+                                  ? 'bg-amber-50/90 border-amber-200 text-amber-900'
+                                  : 'bg-indigo-50/70 border-indigo-200 text-indigo-900'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center gap-2 font-semibold">
+                                {sec.chart_data && (
+                                  <span className="px-2 py-0.5 rounded-md bg-white border border-indigo-200 text-[11px]">
+                                    Biểu đồ ({sec.chart_data.chart_type.toUpperCase()}) •{' '}
+                                    {sec.chart_data.categories.length} nhóm
+                                  </span>
+                                )}
+                                {sec.table_data && (
+                                  <span className="px-2 py-0.5 rounded-md bg-white border border-indigo-200 text-[11px]">
+                                    Bảng {sec.table_data.rows.length} hàng ×{' '}
+                                    {sec.table_data.headers.length} cột
+                                  </span>
+                                )}
+                                {sec.kpi_metrics && sec.kpi_metrics.length > 0 && (
+                                  <span className="px-2 py-0.5 rounded-md bg-white border border-indigo-200 text-[11px]">
+                                    {sec.kpi_metrics.length} Thẻ chỉ số KPI
+                                  </span>
+                                )}
+                                {sec.is_data_placeholder && (
+                                  <span className="px-2 py-0.5 rounded-md bg-amber-200/70 text-amber-950 font-extrabold text-[10.5px]">
+                                    ★ Slide mẫu cần bổ sung số liệu
+                                  </span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFormat('pptx');
+                                  setJumpToSlideId(`sec-${chIdx}-${secIdx}-0`);
+                                  setActiveTab('preview');
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-white hover:bg-indigo-100 border border-indigo-200 text-indigo-700 font-bold text-[11px] transition-colors"
+                              >
+                                Sửa trực tiếp trong Studio →
+                              </button>
+                            </div>
+                          )}
+
                           {/* SubItems */}
                           <div className="space-y-2.5 pl-3 border-l-2 border-blue-200">
                             {sec.items.map((item, itemIdx) => (
@@ -683,6 +759,8 @@ export const LessonEditor: React.FC<LessonEditorProps> = ({
             canRedo={future.length > 0}
             onUndo={handleUndo}
             onRedo={handleRedo}
+            jumpToSlideId={jumpToSlideId}
+            onJumpHandled={() => setJumpToSlideId(null)}
           />
         ) : (
           <WordPreview plan={plan} />

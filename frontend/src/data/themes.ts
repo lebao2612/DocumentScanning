@@ -10,6 +10,7 @@ import {
 export const DEFAULT_STYLE: PresentationStyle = {
   theme_id: 'academic_navy',
   font_family: 'Segoe UI',
+  custom_bg_color: null,
   custom_bg_image: null,
   transition: 'fade',
   animation: 'fly_in',
@@ -244,9 +245,13 @@ export const TRIGGER_OPTIONS: { value: AnimationTrigger; label: string; desc: st
 export const LAYOUT_OPTIONS: { value: LayoutType; label: string }[] = [
   { value: 'auto', label: 'Tự động (AI)' },
   { value: 'cards', label: 'Thẻ lưới (Cards)' },
-  { value: 'numbered_steps', label: 'Quy trình đánh số' },
   { value: 'two_columns', label: '2 Cột cân đối' },
   { value: 'comparison', label: 'So sánh 2 vế' },
+  { value: 'numbered_steps', label: 'Quy trình đánh số' },
+  { value: 'timeline', label: 'Dòng thời gian (Timeline)' },
+  { value: 'stats_kpi', label: 'Chỉ số KPI (Số liệu)' },
+  { value: 'chart', label: 'Biểu đồ (Cột/Đường/Tròn)' },
+  { value: 'table', label: 'Bảng ma trận (Table)' },
   { value: 'highlight', label: 'Điểm nhấn trọng tâm' },
   { value: 'bullets', label: 'Danh sách phân cấp' },
 ];

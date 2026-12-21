@@ -27,6 +27,13 @@ export const OverlayCanvasLayer: React.FC<OverlayCanvasLayerProps> = ({
 }) => {
   const layerRef = useRef<HTMLDivElement | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const [dragBox, setDragBox] = useState<{
+    id: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  } | null>(null);
 
   const startPointerAction = (
     e: React.PointerEvent,
@@ -46,30 +53,42 @@ export const OverlayCanvasLayer: React.FC<OverlayCanvasLayerProps> = ({
     const origY = el.y;
     const origW = el.w;
     const origH = el.h;
+    let latest = { x: origX, y: origY, w: origW, h: origH };
+    let moved = false;
 
     const onMove = (ev: PointerEvent) => {
       const dxPct = ((ev.clientX - startX) / rect.width) * 100;
       const dyPct = ((ev.clientY - startY) / rect.height) * 100;
+      if (Math.abs(dxPct) > 0.1 || Math.abs(dyPct) > 0.1) moved = true;
       if (mode === 'move') {
         const nextX = Math.max(0, Math.min(100 - origW, origX + dxPct));
         const nextY = Math.max(0, Math.min(100 - origH, origY + dyPct));
-        onChangeElement(el.id, {
+        latest = {
           x: Math.round(nextX * 10) / 10,
           y: Math.round(nextY * 10) / 10,
-        });
+          w: origW,
+          h: origH,
+        };
       } else {
         const nextW = Math.max(6, Math.min(100 - origX, origW + dxPct));
         const nextH = Math.max(5, Math.min(100 - origY, origH + dyPct));
-        onChangeElement(el.id, {
+        latest = {
+          x: origX,
+          y: origY,
           w: Math.round(nextW * 10) / 10,
           h: Math.round(nextH * 10) / 10,
-        });
+        };
       }
+      setDragBox({ id: el.id, ...latest });
     };
 
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      setDragBox(null);
+      if (moved) {
+        onChangeElement(el.id, latest);
+      }
     };
 
     window.addEventListener('pointermove', onMove);
@@ -133,10 +152,10 @@ export const OverlayCanvasLayer: React.FC<OverlayCanvasLayerProps> = ({
                 : ''
             }`}
             style={{
-              left: `${el.x}%`,
-              top: `${el.y}%`,
-              width: `${el.w}%`,
-              height: `${el.h}%`,
+              left: `${dragBox?.id === el.id ? dragBox.x : el.x}%`,
+              top: `${dragBox?.id === el.id ? dragBox.y : el.y}%`,
+              width: `${dragBox?.id === el.id ? dragBox.w : el.w}%`,
+              height: `${dragBox?.id === el.id ? dragBox.h : el.h}%`,
             }}
           >
             {/* Floating quick actions when selected */}

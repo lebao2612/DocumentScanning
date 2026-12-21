@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E3A8A" />
+      <stop offset="52%" stop-color="#2563EB" />
+      <stop offset="100%" stop-color="#4F46E5" />
+    </linearGradient>
+    <linearGradient id="sparkGrad" x1="44" y1="8" x2="56" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE047" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+    <linearGradient id="barAccent" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FBBF24" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+  </defs>
+
+  <!-- Squircle Background -->
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bgGrad)" />
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="white" stroke-opacity="0.22" stroke-width="1.5" />
+
+  <!-- Subtle Scan Frame Corners -->
+  <path d="M11 20V14C11 12.3431 12.3431 11 14 11H20" stroke="#93C5FD" stroke-width="2.6" stroke-linecap="round" stroke-opacity="0.85" />
+  <path d="M53 44V50C53 51.6569 51.6569 53 50 53H44" stroke="#93C5FD" stroke-width="2.6" stroke-linecap="round" stroke-opacity="0.85" />
+  <path d="M11 44V50C11 51.6569 12.3431 53 14 53H20" stroke="#93C5FD" stroke-width="2.6" stroke-linecap="round" stroke-opacity="0.5" />
+
+  <!-- Back Stacked Slide Sheet -->
+  <rect x="19" y="22" width="30" height="24" rx="4.5" fill="#BFDBFE" fill-opacity="0.35" />
+
+  <!-- Main Crisp Presentation Slide Card -->
+  <rect x="15" y="18" width="32" height="27" rx="5" fill="#FFFFFF" />
+
+  <!-- Slide Header Accent Line -->
+  <rect x="19.5" y="22.5" width="13" height="3.2" rx="1.6" fill="#1E3A8A" />
+  <rect x="19.5" y="27.8" width="8.5" height="2.4" rx="1.2" fill="#94A3B8" />
+
+  <!-- Mini Visual Chart Bars inside Slide (Research & Deck motif) -->
+  <rect x="20" y="36" width="4.8" height="5.5" rx="1.4" fill="#60A5FA" />
+  <rect x="26.8" y="33" width="4.8" height="8.5" rx="1.4" fill="#2563EB" />
+  <rect x="33.6" y="29" width="4.8" height="12.5" rx="1.4" fill="url(#barAccent)" />
+
+  <!-- Golden AI Sparkle Star -->
+  <path
+    d="M48.5 7.5L50.4 13.1L56 15L50.4 16.9L48.5 22.5L46.6 16.9L41 15L46.6 13.1L48.5 7.5Z"
+    fill="url(#sparkGrad)"
+  />
+  <circle cx="55.5" cy="22.5" r="2" fill="#FDE047" />
+</svg>

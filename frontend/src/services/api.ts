@@ -1,11 +1,12 @@
 import axios from 'axios';
-import { LessonPlan, OutputFormat, ThemeSpec } from '../types';
+import { LessonPlan, OutputFormat, PresentationMode, ThemeSpec } from '../types';
 import { DEFAULT_STYLE } from '../data/themes';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
 
 const normalizePlan = (plan: LessonPlan): LessonPlan => ({
   ...plan,
+  mode: plan.mode || 'lesson_plan',
   chapters: plan.chapters || [],
   style: {
     ...DEFAULT_STYLE,
@@ -35,15 +36,28 @@ export const fetchSamplePlan = async (): Promise<LessonPlan> => {
   }
 };
 
+export const fetchSampleResearchPlan = async (): Promise<LessonPlan> => {
+  try {
+    const response = await axios.get(`${API_BASE_URL}/api/sample-research-plan`);
+    return normalizePlan(response.data);
+  } catch (error: any) {
+    throw new Error(
+      error?.response?.data?.detail || 'Không thể tải bài thuyết trình nghiên cứu mẫu từ máy chủ.'
+    );
+  }
+};
+
 export const scanLessonPlan = async (
   files: File[],
-  expandAbbreviations = true
+  expandAbbreviations = true,
+  mode: PresentationMode = 'lesson_plan'
 ): Promise<LessonPlan> => {
   const formData = new FormData();
   files.forEach((file) => {
     formData.append('files', file);
   });
   formData.append('expand_abbreviations', String(expandAbbreviations));
+  formData.append('mode', mode);
 
   try {
     const response = await axios.post(`${API_BASE_URL}/api/scan`, formData, {

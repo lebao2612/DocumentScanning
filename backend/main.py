@@ -10,9 +10,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image
 
 from core.config import settings
-from models.schemas import LessonPlan, OptimizeLayoutRequest
+from models.schemas import LessonPlan, OptimizeLayoutRequest, PresentationMode
 from services.ai_service import (
     get_sample_lesson_plan,
+    get_sample_research_plan,
     optimize_lesson_plan_layout,
     parse_lesson_plan_images,
 )
@@ -92,21 +93,30 @@ def get_theme_preview(
 
 @app.get("/api/sample-plan", response_model=LessonPlan)
 def get_sample_plan():
-    """Returns a complete multi-chapter sample lesson plan for instant preview & testing."""
+    """Returns a complete multi-chapter handwritten lesson plan sample."""
     return get_sample_lesson_plan()
+
+
+@app.get("/api/sample-research-plan", response_model=LessonPlan)
+def get_sample_research():
+    """Returns a complete Research Presentation Deck sample with charts, tables, KPIs, timeline & data suggestions."""
+    return get_sample_research_plan()
 
 
 @app.post("/api/scan", response_model=LessonPlan)
 async def scan_lesson_plan(
     files: List[UploadFile] = File(...),
     expand_abbreviations: bool = Form(True),
+    mode: PresentationMode = Form("lesson_plan"),
 ):
     """
-    Step 1: Scans ordered uploaded image(s) using Gemini Vision AI and returns
-    structured Chapters -> Numbered Sections -> SubItems JSON with optimal slide layouts.
+    Step 1: Scans ordered uploaded image(s) using Gemini Vision AI.
+    - mode='lesson_plan': Faithful handwritten notes digitization.
+    - mode='research_deck': Synthesizes long book chapters into a research presentation with
+      charts, tables, KPIs, timelines, speaker notes, and data-gap template slides.
     """
     if not files:
-        raise HTTPException(status_code=400, detail="Vui lòng tải lên ít nhất 1 ảnh giáo án.")
+        raise HTTPException(status_code=400, detail="Vui lòng tải lên ít nhất 1 ảnh tài liệu.")
 
     valid_images = []
     for file in files:
@@ -123,6 +133,7 @@ async def scan_lesson_plan(
         lesson_plan: LessonPlan = parse_lesson_plan_images(
             valid_images,
             expand_abbreviations=expand_abbreviations,
+            mode=mode,
         )
         return lesson_plan
     except ValueError as ve:
@@ -182,6 +193,7 @@ async def convert_lesson_plan(
     output_format: str = Form("pptx"),
     theme_id: str = Form("academic_navy"),
     expand_abbreviations: bool = Form(True),
+    mode: PresentationMode = Form("lesson_plan"),
 ):
     """Direct conversion endpoint from images to formatted docx/pptx."""
     if not files:
@@ -202,6 +214,7 @@ async def convert_lesson_plan(
         lesson_plan: LessonPlan = parse_lesson_plan_images(
             valid_images,
             expand_abbreviations=expand_abbreviations,
+            mode=mode,
         )
         lesson_plan.style.theme_id = theme_id
         fmt = output_format.lower().strip()

@@ -2,6 +2,8 @@ from typing import Dict, List, Literal, Optional
 from pydantic import BaseModel, Field, model_validator
 
 
+PresentationMode = Literal["lesson_plan", "research_deck"]
+
 LayoutType = Literal[
     "auto",
     "bullets",
@@ -10,13 +12,62 @@ LayoutType = Literal[
     "numbered_steps",
     "comparison",
     "highlight",
+    "stats_kpi",
+    "chart",
+    "table",
+    "timeline",
 ]
 
+ChartKind = Literal["bar", "line", "pie"]
 TransitionType = Literal["fade", "push", "wipe", "zoom", "split", "none"]
 AnimationType = Literal["fade_in", "fly_in", "wipe_in", "zoom_in", "none"]
 AnimationTrigger = Literal["auto", "on_click"]
 TextAlignType = Literal["left", "center", "right"]
 OverlayKind = Literal["text", "image", "rect", "circle", "arrow", "callout"]
+
+
+class ChartSeries(BaseModel):
+    name: str = Field(..., description="Series legend label")
+    values: List[float] = Field(default_factory=list, description="Numeric data points matching categories")
+
+
+class ChartData(BaseModel):
+    chart_type: ChartKind = Field("bar", description="Chart visual kind: 'bar', 'line', or 'pie'")
+    title: Optional[str] = Field(None, description="Chart title")
+    unit: Optional[str] = Field(None, description="Measurement unit e.g. '%', 'tỷ USD', 'triệu người'")
+    categories: List[str] = Field(default_factory=list, description="X-axis labels or pie slices")
+    series: List[ChartSeries] = Field(default_factory=list, description="One or more numeric data series")
+    source_note: Optional[str] = Field(None, description="Data source citation or placeholder note")
+
+
+class TableData(BaseModel):
+    headers: List[str] = Field(default_factory=list, description="Table column headers")
+    rows: List[List[str]] = Field(default_factory=list, description="Table body rows")
+    caption: Optional[str] = Field(None, description="Optional table footnote or source")
+
+
+class KpiMetric(BaseModel):
+    value: str = Field(..., description="Hero number or placeholder e.g. '74.2%', '3.5x', '[Cần điền %]'")
+    label: str = Field(..., description="Short metric title")
+    trend: Optional[str] = Field(None, description="Short badge e.g. '+18% YoY', 'Mục tiêu 2030', 'Mẫu gợi ý'")
+    description: Optional[str] = Field(None, description="1 concise line explaining the metric")
+
+
+class ResearchSuggestion(BaseModel):
+    missing_data: str = Field(..., description="Exact statistic, evidence, or empirical data recommended to add")
+    why_needed: Optional[str] = Field(None, description="Why adding this data strengthens the presentation")
+    suggested_sources: List[str] = Field(
+        default_factory=list,
+        description="Authoritative data sources (e.g. GSO, World Bank, Google Scholar, Statista)",
+    )
+    search_queries: List[str] = Field(
+        default_factory=list,
+        description="Ready-to-copy search queries to find the exact numbers quickly",
+    )
+    how_to_fill: Optional[str] = Field(
+        None,
+        description="Quick tip on where to plug the found numbers on this slide",
+    )
 
 
 class OverlayElement(BaseModel):
@@ -37,6 +88,11 @@ class OverlayElement(BaseModel):
     align: TextAlignType = "left"
 
 
+class BlockOffset(BaseModel):
+    dx: float = Field(0.0, description="Horizontal offset in % of slide width")
+    dy: float = Field(0.0, description="Vertical offset in % of slide height")
+
+
 class SlideOverride(BaseModel):
     font_family: Optional[str] = None
     font_scale: Optional[float] = Field(None, ge=0.7, le=1.4)
@@ -52,13 +108,16 @@ class SlideOverride(BaseModel):
     transition: Optional[TransitionType] = None
     animation: Optional[AnimationType] = None
     speaker_notes: Optional[str] = None
+    hidden_blocks: List[str] = Field(default_factory=list)
+    custom_texts: Dict[str, str] = Field(default_factory=dict)
+    block_offsets: Dict[str, BlockOffset] = Field(default_factory=dict)
     elements: List[OverlayElement] = Field(default_factory=list)
 
 
 class SubItem(BaseModel):
     label: Optional[str] = Field(
         None,
-        description="Optional numbering/prefix such as '1.', '2.', 'a)', 'VD'",
+        description="Optional numbering/prefix such as '1.', '2.', 'a)', '2025'",
     )
     title: str = Field(
         ...,
@@ -77,7 +136,7 @@ class SubItem(BaseModel):
 class SectionItem(BaseModel):
     numbering: Optional[str] = Field(
         None,
-        description="Major section numbering as in notes, e.g. 'I', 'II', 'III', '1', '2'",
+        description="Major section numbering, e.g. 'I', 'II', 'III', '1', '2'",
     )
     header: str = Field(
         ...,
@@ -85,15 +144,40 @@ class SectionItem(BaseModel):
     )
     layout: LayoutType = Field(
         "auto",
-        description="Suggested visual slide layout for this section",
+        description="Visual slide layout for this section",
     )
     summary: Optional[str] = Field(
         None,
-        description="Optional concise 1-sentence intro or takeaway for the slide",
+        description="Concise 1-sentence intro or thesis statement for the slide",
     )
     items: List[SubItem] = Field(
         default_factory=list,
         description="Structured sub-items and nested bullet points belonging to this section",
+    )
+    # Research & Data Visualization payloads
+    chart_data: Optional[ChartData] = Field(
+        None,
+        description="Structured chart dataset for layout='chart'",
+    )
+    table_data: Optional[TableData] = Field(
+        None,
+        description="Structured comparison/research table for layout='table'",
+    )
+    kpi_metrics: List[KpiMetric] = Field(
+        default_factory=list,
+        description="Hero numeric KPI tiles for layout='stats_kpi'",
+    )
+    is_data_placeholder: bool = Field(
+        False,
+        description="True when this slide is an AI-generated data template awaiting real user figures",
+    )
+    research_suggestion: Optional[ResearchSuggestion] = Field(
+        None,
+        description="Actionable guide suggesting what statistics/evidence to research and where to find them",
+    )
+    speaker_notes: Optional[str] = Field(
+        None,
+        description="AI-generated presenter talking points / deeper textbook context",
     )
     # Legacy fallback field kept for backwards compatibility
     content: List[str] = Field(
@@ -117,7 +201,7 @@ class SectionItem(BaseModel):
 class ChapterItem(BaseModel):
     chapter_number: Optional[str] = Field(
         None,
-        description="Chapter label from notes, e.g. 'Chương 2', 'Chương 3', 'Phần 1'",
+        description="Chapter/Part label, e.g. 'Chương 2', 'Phần 1', 'Nghiên cứu thực chứng'",
     )
     title: str = Field(
         ...,
@@ -141,6 +225,10 @@ class PresentationStyle(BaseModel):
     font_family: str = Field(
         "Segoe UI",
         description="Default presentation font family",
+    )
+    custom_bg_color: Optional[str] = Field(
+        None,
+        description="Optional global solid background color hex (e.g. '#FFFFFF')",
     )
     custom_bg_image: Optional[str] = Field(
         None,
@@ -173,6 +261,10 @@ class PresentationStyle(BaseModel):
 
 
 class LessonPlan(BaseModel):
+    mode: PresentationMode = Field(
+        "lesson_plan",
+        description="'lesson_plan' for handwritten notes digitization, 'research_deck' for textbook/research presentation synthesis",
+    )
     title: Optional[str] = Field(
         None,
         description="Overall presentation/lesson document title",
@@ -183,17 +275,16 @@ class LessonPlan(BaseModel):
     )
     teacher_name: Optional[str] = Field(
         None,
-        description="Teacher or presenter name if written in notes",
+        description="Teacher, author, or presenter name",
     )
     subject: Optional[str] = Field(
         None,
-        description="Subject / Class / Course name if written in notes",
+        description="Subject / Field / Course name",
     )
     chapters: List[ChapterItem] = Field(
         default_factory=list,
-        description="Ordered chapters containing sections and structured items",
+        description="Ordered chapters containing sections and structured visual slides",
     )
-    # Legacy flat sections kept optional for backwards compatibility
     sections: List[SectionItem] = Field(
         default_factory=list,
         description="Legacy flat sections list (migrated automatically into chapters[0])",
