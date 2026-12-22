@@ -1,3 +1,4 @@
+import gc
 import logging
 import re
 import time
@@ -5,10 +6,12 @@ from typing import List, Literal, Optional
 import unicodedata
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
 from core.config import settings
+from core.guards import ai_concurrency_semaphore, ai_rate_limiter, read_and_validate_uploads
 from models.schemas import LessonPlan, OptimizeLayoutRequest, PresentationMode
 from services.ai_service import (
     get_sample_lesson_plan,
@@ -25,14 +28,15 @@ logger = logging.getLogger("lesson_plan_digitizer")
 
 app = FastAPI(
     title="Handwritten Lesson Plan AI Digitizer API",
-    description="Convert handwritten lesson plan photos into structured, animated PowerPoint (.pptx) and Word (.docx) presentations using Gemini AI.",
-    version="2.0.0",
+    description="Convert handwritten lesson plan photos, PDFs, and Word docs into structured, animated PowerPoint (.pptx) and Word (.docx) presentations using Gemini AI.",
+    version="2.1.0",
 )
 
+_allow_all_origins = "*" in settings.ALLOWED_ORIGINS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=["*"] if _allow_all_origins else settings.ALLOWED_ORIGINS,
+    allow_credentials=not _allow_all_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -59,13 +63,36 @@ def _build_download_response(file_bytes: bytes, title: str, ext: str, media_type
     return Response(content=file_bytes, media_type=media_type, headers=headers)
 
 
+def _release_extracted_images(extracted) -> None:
+    """Explicitly closes PIL images and triggers GC to keep Render Free 512 MB RAM low."""
+    if not extracted:
+        return
+    for img in getattr(extracted, "images", []) or []:
+        try:
+            img.close()
+        except Exception:
+            pass
+    extracted.images.clear()
+    gc.collect()
+
+
+@app.get("/")
+@app.get("/health")
 @app.get("/api/health")
 def health_check():
     return {
         "status": "healthy",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "gemini_api_key_configured": bool(settings.GEMINI_API_KEY),
         "themes_count": len(THEMES),
+        "limits": {
+            "rate_limit_per_minute": settings.RATE_LIMIT_PER_MINUTE,
+            "rate_limit_per_day": settings.RATE_LIMIT_PER_DAY,
+            "max_total_upload_mb": settings.MAX_TOTAL_UPLOAD_MB,
+            "max_doc_file_mb": settings.MAX_DOC_FILE_MB,
+            "max_image_file_mb": settings.MAX_IMAGE_FILE_MB,
+            "max_image_files": settings.MAX_IMAGE_FILES,
+        },
     }
 
 
@@ -105,6 +132,7 @@ def get_sample_research():
 
 @app.post("/api/scan", response_model=LessonPlan)
 async def scan_lesson_plan(
+    request: Request,
     files: List[UploadFile] = File(...),
     expand_abbreviations: bool = Form(True),
     mode: PresentationMode = Form("lesson_plan"),
@@ -112,46 +140,53 @@ async def scan_lesson_plan(
 ):
     """
     Step 1: Scans uploaded document(s) — Images (PNG/JPG/WEBP), PDF (.pdf), or Word (.docx).
-    - mode='lesson_plan': Faithful lesson plan / notes digitization.
-    - mode='research_deck': Synthesizes long books/PDFs/Word docs into a research presentation with
-      charts, tables, KPIs, timelines, speaker notes, and data-gap template slides.
-    - page_range: Optional 1-indexed PDF page selector (e.g. '1-20', '3, 5-12').
+    Protected by per-IP rate limiting, upload size guards, and concurrency semaphore for Render 512 MB RAM.
     """
-    if not files:
-        raise HTTPException(status_code=400, detail="Vui lòng tải lên ít nhất 1 file (Ảnh, PDF hoặc Word .docx).")
+    client_ip = ai_rate_limiter.check(request)
+    raw_items = await read_and_validate_uploads(files)
 
-    raw_items = []
-    for file in files:
-        contents = await file.read()
-        raw_items.append((file.filename or "upload.png", contents))
-
+    extracted = None
     try:
-        t0 = time.monotonic()
-        extracted = extract_documents(raw_items, page_range=page_range)
-        t_extract = time.monotonic() - t0
-        logger.info(f"Extracted inputs for /api/scan [{mode}] in {t_extract:.2f}s: {extracted.source_summary}")
-        lesson_plan: LessonPlan = parse_lesson_plan_inputs(
-            images=extracted.images,
-            text_blocks=extracted.text_blocks,
-            expand_abbreviations=expand_abbreviations,
-            mode=mode,
-        )
-        logger.info(f"Completed /api/scan [{mode}] total={time.monotonic() - t0:.2f}s")
-        return lesson_plan
+        async with ai_concurrency_semaphore:
+            t0 = time.monotonic()
+            extracted = await run_in_threadpool(extract_documents, raw_items, page_range)
+            raw_items.clear()
+            t_extract = time.monotonic() - t0
+            logger.info(
+                f"Extracted inputs for /api/scan [{mode} | ip={client_ip}] in {t_extract:.2f}s: {extracted.source_summary}"
+            )
+            lesson_plan: LessonPlan = await run_in_threadpool(
+                parse_lesson_plan_inputs,
+                extracted.images,
+                extracted.text_blocks,
+                expand_abbreviations,
+                mode,
+            )
+            logger.info(f"Completed /api/scan [{mode} | ip={client_ip}] total={time.monotonic() - t0:.2f}s")
+            return lesson_plan
+    except HTTPException:
+        raise
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.error(f"Scanning error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Không thể đọc thông tin từ tài liệu: {str(e)}")
+    finally:
+        raw_items.clear()
+        _release_extracted_images(extracted)
 
 
 @app.post("/api/optimize-layout", response_model=LessonPlan)
-async def optimize_layout(req: OptimizeLayoutRequest):
+async def optimize_layout(request: Request, req: OptimizeLayoutRequest):
     """
     Uses AI to refine chapter/section numbering, polish summaries, and assign varied slide layouts.
     """
+    ai_rate_limiter.check(request)
     try:
-        return optimize_lesson_plan_layout(req.plan)
+        async with ai_concurrency_semaphore:
+            return await run_in_threadpool(optimize_lesson_plan_layout, req.plan)
+    except HTTPException:
+        raise
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
@@ -167,15 +202,16 @@ async def export_lesson_plan(
     """
     Step 2: Takes the user-edited LessonPlan JSON (including theme, transitions & animations)
     and generates a downloadable PowerPoint (.pptx) or Word (.docx) file.
+    (Not rate-limited so users can edit and export freely.)
     """
     try:
         fmt = output_format.lower().strip()
         if fmt in ("docx", "word"):
-            file_bytes = generate_word(plan)
+            file_bytes = await run_in_threadpool(generate_word, plan)
             media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             ext = "docx"
         elif fmt in ("pptx", "ppt", "powerpoint"):
-            file_bytes = generate_ppt(plan)
+            file_bytes = await run_in_threadpool(generate_ppt, plan)
             media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
             ext = "pptx"
         else:
@@ -191,6 +227,7 @@ async def export_lesson_plan(
 
 @app.post("/api/convert")
 async def convert_lesson_plan(
+    request: Request,
     files: List[UploadFile] = File(...),
     output_format: str = Form("pptx"),
     theme_id: str = Form("academic_navy"),
@@ -199,42 +236,44 @@ async def convert_lesson_plan(
     page_range: Optional[str] = Form(None),
 ):
     """Direct conversion endpoint from Images, PDF, or Word (.docx) to formatted pptx/docx."""
-    if not files:
-        raise HTTPException(status_code=400, detail="No files provided.")
+    ai_rate_limiter.check(request)
+    raw_items = await read_and_validate_uploads(files)
 
-    raw_items = []
-    for file in files:
-        contents = await file.read()
-        raw_items.append((file.filename or "upload.png", contents))
-
+    extracted = None
     try:
-        extracted = extract_documents(raw_items, page_range=page_range)
-        lesson_plan: LessonPlan = parse_lesson_plan_inputs(
-            images=extracted.images,
-            text_blocks=extracted.text_blocks,
-            expand_abbreviations=expand_abbreviations,
-            mode=mode,
-        )
-        lesson_plan.style.theme_id = theme_id
-        fmt = output_format.lower().strip()
-        if fmt in ("docx", "word"):
-            file_bytes = generate_word(lesson_plan)
-            media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            ext = "docx"
-        elif fmt in ("pptx", "ppt", "powerpoint"):
-            file_bytes = generate_ppt(lesson_plan)
-            media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-            ext = "pptx"
-        else:
-            raise HTTPException(status_code=400, detail=f"Unsupported output format: {output_format}")
+        async with ai_concurrency_semaphore:
+            extracted = await run_in_threadpool(extract_documents, raw_items, page_range)
+            raw_items.clear()
+            lesson_plan: LessonPlan = await run_in_threadpool(
+                parse_lesson_plan_inputs,
+                extracted.images,
+                extracted.text_blocks,
+                expand_abbreviations,
+                mode,
+            )
+            lesson_plan.style.theme_id = theme_id
+            fmt = output_format.lower().strip()
+            if fmt in ("docx", "word"):
+                file_bytes = await run_in_threadpool(generate_word, lesson_plan)
+                media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                ext = "docx"
+            elif fmt in ("pptx", "ppt", "powerpoint"):
+                file_bytes = await run_in_threadpool(generate_ppt, lesson_plan)
+                media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                ext = "pptx"
+            else:
+                raise HTTPException(status_code=400, detail=f"Unsupported output format: {output_format}")
 
-        return _build_download_response(file_bytes, lesson_plan.title or "so_hoa", ext, media_type)
-    except ValueError as ve:
-        raise HTTPException(status_code=400, detail=str(ve))
+            return _build_download_response(file_bytes, lesson_plan.title or "so_hoa", ext, media_type)
     except HTTPException:
         raise
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"An error occurred while processing: {str(e)}")
+    finally:
+        raw_items.clear()
+        _release_extracted_images(extracted)
 
 
 if __name__ == "__main__":

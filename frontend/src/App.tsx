@@ -23,6 +23,7 @@ import {
   fetchSampleResearchPlan,
   optimizeLessonLayout,
   scanLessonPlan,
+  wakeUpBackend,
 } from './services/api';
 import { LessonPlan, OutputFormat, PresentationMode, UploadFileWithPreview } from './types';
 
@@ -41,6 +42,11 @@ export const App: React.FC = () => {
   const [scanElapsedMs, setScanElapsedMs] = useState(0);
   const [exportElapsedMs, setExportElapsedMs] = useState(0);
   const [optimizeElapsedMs, setOptimizeElapsedMs] = useState(0);
+
+  // Best-effort silent warm-up ping so Render Free backend wakes up while user selects files
+  useEffect(() => {
+    wakeUpBackend();
+  }, []);
 
   useEffect(() => {
     if (!isScanning) return;

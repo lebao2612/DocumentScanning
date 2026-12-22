@@ -2,7 +2,16 @@ import axios from 'axios';
 import { LessonPlan, OutputFormat, PresentationMode, ThemeSpec } from '../types';
 import { DEFAULT_STYLE } from '../data/themes';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
+const RAW_API_BASE =
+  import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_URL || '';
+const API_BASE_URL = RAW_API_BASE.replace(/\/+$/, '');
+
+/** Silently wakes up Render Free Tier backend when the user opens the app. */
+export const wakeUpBackend = (): void => {
+  axios.get(`${API_BASE_URL}/api/health`, { timeout: 65_000 }).catch(() => {
+    // Silent best-effort warm-up; real errors are surfaced when the user triggers an action.
+  });
+};
 
 const normalizePlan = (plan: LessonPlan): LessonPlan => ({
   ...plan,
@@ -68,13 +77,17 @@ export const scanLessonPlan = async (
       headers: {
         'Content-Type': 'multipart/form-data',
       },
+      timeout: 180_000,
     });
     return normalizePlan(response.data);
   } catch (error: any) {
     if (error.response?.data?.detail) {
       throw new Error(error.response.data.detail);
     }
-    throw new Error('Có lỗi khi kết nối với máy chủ AI. Hãy kiểm tra backend đang chạy và GEMINI_API_KEY.');
+    if (error.code === 'ECONNABORTED') {
+      throw new Error('Máy chủ đang khởi động hoặc xử lý lâu hơn dự kiến. Vui lòng thử lại sau ít giây.');
+    }
+    throw new Error('Không thể kết nối máy chủ AI. Nếu server đang ngủ đông (Render Free), hãy đợi 20–30 giây rồi bấm lại.');
   }
 };
 

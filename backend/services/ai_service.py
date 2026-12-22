@@ -46,8 +46,8 @@ def load_slide_generation_rules(mode: PresentationMode = "lesson_plan") -> str:
     return ""
 
 
-def _prepare_image_for_vision(img: Image.Image, max_side: int = 1600) -> Image.Image:
-    """Resizes very large smartphone photos gently so multi-page book uploads stay fast and crisp."""
+def _prepare_image_for_vision(img: Image.Image, max_side: int = 1280) -> Image.Image:
+    """Resizes large smartphone photos gently so multi-page uploads stay crisp while saving ~40% RAM."""
     w, h = img.size
     longest = max(w, h)
     if longest <= max_side:
@@ -102,9 +102,11 @@ _EXCLUDED_MODEL_TOKENS = (
     "carbon",
     "argon",
     "gemini-2.0-flash",
+    "gemini-2.5-flash",
     "gemini-2.5-pro",
     "gemini-3.1-pro",
     "gemini-pro-latest",
+    "gemma",
 )
 
 

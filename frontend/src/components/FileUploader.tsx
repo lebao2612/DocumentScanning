@@ -1,7 +1,14 @@
 import React, { useCallback } from 'react';
 import { useDropzone } from 'react-dropzone';
+import { toast } from 'sonner';
 import { UploadCloud, X, ChevronLeft, ChevronRight, FileText, FileType2 } from 'lucide-react';
 import { PresentationMode, UploadFileWithPreview } from '../types';
+
+const MB = 1024 * 1024;
+const MAX_DOC_MB = 30;
+const MAX_IMAGE_MB = 8;
+const MAX_TOTAL_MB = 35;
+const MAX_IMAGES = 15;
 
 interface FileUploaderProps {
   files: UploadFileWithPreview[];
@@ -37,14 +44,44 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
 }) => {
   const onDrop = useCallback(
     (acceptedFiles: File[]) => {
-      const newFiles: UploadFileWithPreview[] = acceptedFiles.map((file) => {
+      let totalBytes = files.reduce((sum, f) => sum + (f.size || 0), 0);
+      let imageCount = files.filter((f) => getFileKind(f) === 'image').length;
+      const validFiles: UploadFileWithPreview[] = [];
+
+      for (const file of acceptedFiles) {
         const kind = getFileKind(file);
-        return Object.assign(file, {
-          preview: kind === 'image' ? URL.createObjectURL(file) : undefined,
-          id: `${file.name}-${Date.now()}-${Math.random()}`,
-        });
-      });
-      onFilesChange([...files, ...newFiles]);
+        const isImage = kind === 'image';
+        const limitMb = isImage ? MAX_IMAGE_MB : MAX_DOC_MB;
+
+        if (isImage && imageCount + 1 > MAX_IMAGES) {
+          toast.error(`Tối đa ${MAX_IMAGES} ảnh mỗi lần quét. Hãy ghép thành PDF hoặc chia làm 2 đợt.`);
+          continue;
+        }
+        if (file.size > limitMb * MB) {
+          toast.error(
+            `${isImage ? 'Ảnh' : 'File'} "${file.name}" vượt quá ${limitMb} MB (${formatFileSize(file.size)}).`
+          );
+          continue;
+        }
+        if (totalBytes + file.size > MAX_TOTAL_MB * MB) {
+          toast.error(`Tổng dung lượng tải lên không được vượt quá ${MAX_TOTAL_MB} MB mỗi lượt.`);
+          continue;
+        }
+
+        totalBytes += file.size;
+        if (isImage) imageCount += 1;
+
+        validFiles.push(
+          Object.assign(file, {
+            preview: isImage ? URL.createObjectURL(file) : undefined,
+            id: `${file.name}-${Date.now()}-${Math.random()}`,
+          })
+        );
+      }
+
+      if (validFiles.length > 0) {
+        onFilesChange([...files, ...validFiles]);
+      }
     },
     [files, onFilesChange]
   );
@@ -105,7 +142,7 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
             </p>
             <p className="text-xs text-slate-500 mt-1">
               Hỗ trợ <strong>Ảnh (PNG, JPG, WEBP)</strong> • <strong>PDF (.pdf)</strong> •{' '}
-              <strong>Word (.docx)</strong> — có thể tải nhiều file &amp; sắp xếp lại thứ tự
+              <strong>Word (.docx)</strong> — tối đa {MAX_DOC_MB}MB/PDF, {MAX_IMAGE_MB}MB/ảnh ({MAX_IMAGES} ảnh, tổng ≤ {MAX_TOTAL_MB}MB)
             </p>
           </div>
         </div>

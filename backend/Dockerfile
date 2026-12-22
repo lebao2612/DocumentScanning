@@ -1,21 +1,29 @@
+# Hugging Face Spaces (Docker SDK) — SlideScan AI Studio Backend
 FROM python:3.11-slim
+
+# Hugging Face Spaces runs containers as non-root UID 1000
+RUN useradd -m -u 1000 user
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    HOME=/home/user \
+    PATH=/home/user/.local/bin:$PATH \
+    PORT=7860
 
 WORKDIR /app
 
-# Prevent Python from writing pyc files and buffering stdout/stderr
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
+# Install Python dependencies first (cached Docker layer)
+COPY --chown=user:user requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -r requirements.txt
 
-# Install system dependencies if any needed
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    && rm -rf /var/lib/apt/lists/*
+# Copy backend source code
+COPY --chown=user:user . .
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+USER user
 
-COPY . .
+EXPOSE 7860
 
-EXPOSE 8000
-
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+# Start FastAPI on port 7860 (required by Hugging Face Spaces)
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-7860}"]

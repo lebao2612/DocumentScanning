@@ -27,8 +27,8 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 DOC_EXTS = {".pdf", ".docx", ".txt", ".md"}
 ALL_SUPPORTED_EXTS = IMAGE_EXTS | DOC_EXTS
 
-MAX_RENDERED_PDF_PAGES = 40
-MAX_TEXT_PDF_PAGES = 120
+MAX_RENDERED_PDF_PAGES = 20
+MAX_TEXT_PDF_PAGES = 80
 MIN_DIGITAL_TEXT_CHARS = 80
 
 
