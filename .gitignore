@@ -71,6 +71,7 @@ yarn-error.log*
 # ==========================================
 # IDE, OS & Local Overrides
 # ==========================================
+.agents/.state/
 .vscode/
 .idea/
 *.swp

@@ -1,0 +1,52 @@
+{
+  "session-context": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python hooks/session_context.py",
+        "timeout": 8
+      }
+    ]
+  },
+  "safety-guard": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python hooks/safety_guard.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "post-edit-syntax-check": {
+    "enabled": true,
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python hooks/post_edit_check.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "stop-verify-gate": {
+    "enabled": true,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python hooks/stop_verify_gate.py",
+        "timeout": 10
+      }
+    ]
+  }
+}
