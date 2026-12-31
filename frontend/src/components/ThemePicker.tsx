@@ -7,10 +7,12 @@ import {
   Sliders,
   Layers,
   MousePointerClick,
+  Wand2,
 } from 'lucide-react';
-import { PresentationStyle } from '../types';
+import { DesignStyle, PresentationStyle } from '../types';
 import {
   ANIMATION_OPTIONS,
+  DESIGN_STYLE_OPTIONS,
   SAMPLE_THEMES,
   TRANSITION_OPTIONS,
   TRIGGER_OPTIONS,
@@ -27,8 +29,145 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({ style, onChange }) => 
     onChange({ ...style, [key]: value });
   };
 
+  const activeDesignStyle: DesignStyle = style.design_style || 'modern_bento';
+
+  const renderStyleMiniPreview = (ds: DesignStyle, active: boolean) => {
+    const acc = active ? '#2563EB' : '#64748B';
+    if (ds === 'modern_bento') {
+      return (
+        <div className="h-14 rounded-xl bg-slate-100/90 p-2 grid grid-cols-2 gap-1.5">
+          {[0, 1].map((i) => (
+            <div
+              key={i}
+              className="rounded-lg bg-white border border-slate-200/80 shadow-xs p-1.5 flex flex-col justify-between relative overflow-hidden"
+            >
+              <span className="h-1 w-5 rounded-full" style={{ backgroundColor: acc }} />
+              <span className="absolute right-1 top-0.5 text-[10px] font-black opacity-10">
+                0{i + 1}
+              </span>
+              <div className="space-y-1">
+                <div className="h-1 w-full rounded bg-slate-300" />
+                <div className="h-1 w-2/3 rounded bg-slate-200" />
+              </div>
+            </div>
+          ))}
+        </div>
+      );
+    }
+    if (ds === 'editorial_minimal') {
+      return (
+        <div className="h-14 rounded-xl bg-slate-50 border border-slate-200/60 p-2 grid grid-cols-2 gap-2">
+          {[0, 1].map((i) => (
+            <div key={i} className="flex flex-col justify-between">
+              <div className="h-0.5 w-full" style={{ backgroundColor: acc }} />
+              <span className="text-[9px] font-black leading-none" style={{ color: acc }}>
+                0{i + 1}
+              </span>
+              <div className="space-y-0.5">
+                <div className="h-1 w-full rounded bg-slate-300" />
+                <div className="h-1 w-3/4 rounded bg-slate-200" />
+              </div>
+            </div>
+          ))}
+        </div>
+      );
+    }
+    if (ds === 'bold_swiss') {
+      return (
+        <div className="h-14 rounded-xl bg-slate-100/90 p-2 grid grid-cols-2 gap-1.5">
+          {[0, 1].map((i) => (
+            <div
+              key={i}
+              className="rounded bg-white border border-slate-300 overflow-hidden flex flex-col justify-between"
+            >
+              <div className="h-2.5 w-full" style={{ backgroundColor: acc }} />
+              <div className="p-1.5 space-y-1">
+                <div className="h-1 w-full rounded-none bg-slate-400" />
+                <div className="h-1 w-2/3 rounded-none bg-slate-200" />
+              </div>
+            </div>
+          ))}
+        </div>
+      );
+    }
+    return (
+      <div className="h-14 rounded-xl bg-slate-100/90 p-2 grid grid-cols-2 gap-1.5">
+        {[0, 1].map((i) => (
+          <div
+            key={i}
+            className="rounded-lg bg-white border border-slate-200 px-1.5 pb-1.5 pt-1 flex flex-col justify-between"
+          >
+            <div className="h-1 mx-0.5 rounded-full" style={{ backgroundColor: acc }} />
+            <div className="space-y-1">
+              <div className="h-1 w-full rounded bg-slate-300" />
+              <div className="h-1 w-2/3 rounded bg-slate-200" />
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6">
+      {/* 0. Modern Design Style Selector */}
+      <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 shadow-sm space-y-4">
+        <div className="flex items-center space-x-2 border-b border-slate-100 pb-3">
+          <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+            <Wand2 className="w-4 h-4" />
+          </div>
+          <div>
+            <h3 className="text-sm sm:text-base font-bold text-slate-900">
+              Phong cách Thiết kế Slide (Design System)
+            </h3>
+            <p className="text-xs text-slate-500">
+              Đổi hoàn toàn ngôn ngữ hình khối, độ nổi, đường nhấn và bố cục — đồng bộ 1:1 giữa Web Studio và file PowerPoint (.pptx).
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          {DESIGN_STYLE_OPTIONS.map((opt) => {
+            const active = activeDesignStyle === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => update('design_style', opt.value)}
+                className={`p-3 rounded-2xl border-2 text-left transition-all space-y-2.5 ${
+                  active
+                    ? 'border-blue-600 bg-blue-50/50 ring-4 ring-blue-500/10 shadow-sm'
+                    : 'border-slate-200 hover:border-slate-300 bg-white'
+                }`}
+              >
+                {renderStyleMiniPreview(opt.value, active)}
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-between gap-1">
+                    <span
+                      className={`text-xs font-extrabold ${
+                        active ? 'text-blue-800' : 'text-slate-900'
+                      }`}
+                    >
+                      {opt.label}
+                    </span>
+                    <span
+                      className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded-full ${
+                        active
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      {opt.badge}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-snug">{opt.desc}</p>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* 1. Sample Background Gallery */}
       <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 shadow-sm space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">

@@ -133,5 +133,7 @@ LessonPlan
 ### Chỉnh sửa Luật chuyển đổi AI
 - Mở [`backend/rules/slide_generation_rules.md`](../backend/rules/slide_generation_rules.md) và chỉnh sửa trực tiếp bằng tiếng Việt (thêm quy tắc riêng, điều chỉnh ngưỡng độ dài hoặc ưu tiên layout). Không cần khởi động lại server vì `load_slide_generation_rules()` đọc mới ở mỗi lần gọi.
 
-### Chuyển sang SDK `google-genai` mới (nâng cấp tùy chọn)
-- Hiện dự án sử dụng `google-generativeai>=0.4.0`. Khi cần nâng cấp lên SDK mới `google-genai`, chỉ cần cập nhật hàm `_call_gemini_json()` và `get_preferred_vision_models()` trong [`backend/services/ai_service.py`](../backend/services/ai_service.py) mà không ảnh hưởng đến phần còn lại của hệ thống.
+### SDK `google-genai` & Bộ quy tắc tổng quát DOCX/PPTX
+- Dự án sử dụng SDK mới `google-genai>=1.0.0` (kết hợp định tuyến quota thông minh Flash / Flash Lite + Map-Reduce song song cho tài liệu dài).
+- Toàn bộ quy chuẩn chuyển đổi tổng quát cho cả **DOCX & PPTX** được tách tại `backend/rules/universal_conversion_rules.md`, `backend/rules/docx_generation_rules.md`, `backend/rules/slide_generation_rules.md`, `backend/rules/research_deck_rules.md` và được thực thi tất định qua `backend/services/conversion_rules.py`.
+- Trên PowerPoint (`.pptx`), các thành phần tổ hợp được gom thành nhóm Native `<p:grpSp>` kéo-thả mượt mà còn Biểu đồ/Bảng giữ dạng `<p:graphicFrame>` Native; trên Word (`.docx`), biểu đồ được vẽ PNG độ phân giải cao bằng `backend/services/chart_renderer.py` kèm bảng số liệu và Heading Outline chuẩn A4.

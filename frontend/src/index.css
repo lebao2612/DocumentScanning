@@ -64,6 +64,54 @@
   }
 }
 
+@keyframes slideTransCover {
+  from {
+    opacity: 0.65;
+    transform: translateX(9%) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes slideTransReveal {
+  from {
+    opacity: 0.25;
+    transform: translateX(-4.5%) scale(1.02);
+    filter: brightness(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+    filter: brightness(1);
+  }
+}
+
+@keyframes slideTransDissolve {
+  from {
+    opacity: 0;
+    filter: blur(8px);
+    transform: scale(1.015);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: scale(1);
+  }
+}
+
+@keyframes slideTransStrips {
+  from {
+    clip-path: polygon(0 0, 0 0, 0 100%, 0 100%);
+    opacity: 0.6;
+  }
+  to {
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+    opacity: 1;
+  }
+}
+
 .slide-trans-fade {
   animation: slideTransFade 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -78,6 +126,18 @@
 }
 .slide-trans-split {
   animation: slideTransSplit 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.slide-trans-cover_slide {
+  animation: slideTransCover 0.52s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.slide-trans-reveal {
+  animation: slideTransReveal 0.54s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.slide-trans-dissolve {
+  animation: slideTransDissolve 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.slide-trans-strips {
+  animation: slideTransStrips 0.52s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 /* ==========================================
@@ -100,6 +160,67 @@
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+@keyframes elemStaggerSlide {
+  from {
+    opacity: 0;
+    transform: translateX(-22px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes elemPopSpring {
+  0% {
+    opacity: 0;
+    transform: scale(0.86) translateY(10px);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.02) translateY(-1px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes elemBlurReveal {
+  from {
+    opacity: 0;
+    filter: blur(8px);
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0);
+  }
+}
+
+@keyframes elemCascadeAxis {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes elemSpineDraw {
+  from {
+    opacity: 0.2;
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
   }
 }
 
@@ -130,6 +251,21 @@
 }
 .anim-fly_in {
   animation: elemFlyIn 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.anim-stagger_slide {
+  animation: elemStaggerSlide 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.anim-pop_spring {
+  animation: elemPopSpring 0.52s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.anim-blur_reveal {
+  animation: elemBlurReveal 0.52s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.anim-cascade_axis {
+  animation: elemCascadeAxis 0.48s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.anim-spine_draw {
+  animation: elemSpineDraw 0.6s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .anim-wipe_in {
   animation: elemWipeIn 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;

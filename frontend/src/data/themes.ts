@@ -1,6 +1,7 @@
 import {
   AnimationTrigger,
   AnimationType,
+  DesignStyle,
   LayoutType,
   PresentationStyle,
   ThemeSpec,
@@ -9,16 +10,53 @@ import {
 
 export const DEFAULT_STYLE: PresentationStyle = {
   theme_id: 'academic_navy',
+  design_style: 'modern_bento',
   font_family: 'Segoe UI',
   custom_bg_color: null,
   custom_bg_image: null,
-  transition: 'fade',
-  animation: 'fly_in',
+  transition: 'cover_slide',
+  animation: 'stagger_slide',
   animation_trigger: 'auto',
   include_toc: true,
   include_chapter_dividers: true,
   include_closing: true,
+  docx_page_size: 'A4',
+  docx_include_speaker_notes: true,
+  docx_include_research_suggestions: true,
+  docx_chapter_page_breaks: false,
 };
+
+export const DESIGN_STYLE_OPTIONS: {
+  value: DesignStyle;
+  label: string;
+  badge: string;
+  desc: string;
+}[] = [
+  {
+    value: 'modern_bento',
+    label: 'Bento Hiện Đại',
+    badge: 'Khuyên dùng',
+    desc: 'Thẻ nổi bóng mềm, thanh nhấn tinh gọn, số thứ tự chìm nghệ thuật & chữ thoáng lớn',
+  },
+  {
+    value: 'editorial_minimal',
+    label: 'Keynote Tối Giản',
+    badge: 'Sang trọng',
+    desc: 'Không đóng khung nặng — đường kẻ sắc nét, khoảng thở rộng kiểu Apple Keynote / Tạp chí',
+  },
+  {
+    value: 'bold_swiss',
+    label: 'Bold Swiss Pro',
+    badge: 'Tương phản',
+    desc: 'Khối hình học sắc cạnh, thanh tiêu đề màu đậm nổi bật kiểu McKinsey / Pitch',
+  },
+  {
+    value: 'classic_card',
+    label: 'Thẻ Chuẩn Học Thuật',
+    badge: 'Cổ điển',
+    desc: 'Khung thẻ gọn gàng rõ ràng truyền thống, phù hợp giáo án cơ bản',
+  },
+];
 
 export const FONT_OPTIONS: { value: string; label: string }[] = [
   { value: 'Segoe UI', label: 'Segoe UI (Hiện đại)' },
@@ -221,15 +259,23 @@ export const getThemeById = (id?: string): ThemeSpec => {
 };
 
 export const TRANSITION_OPTIONS: { value: TransitionType; label: string; desc: string }[] = [
+  { value: 'cover_slide', label: 'Phủ lớp mượt (Cover)', desc: 'Trang mới lướt êm phủ lên trang cũ kiểu Keynote' },
+  { value: 'reveal', label: 'Mở màn (Reveal)', desc: 'Trang cũ trượt nhẹ mở ra nội dung mới sắc nét' },
+  { value: 'dissolve', label: 'Tan nét (Focus Dissolve)', desc: 'Mờ nhẹ rồi hiện sắc nét tinh tế, hiện đại' },
   { value: 'fade', label: 'Mờ dần (Fade)', desc: 'Chuyển cảnh êm ái, chuyên nghiệp' },
   { value: 'push', label: 'Đẩy trượt (Push)', desc: 'Trượt ngang liền mạch theo mạch bài' },
-  { value: 'wipe', label: 'Quét ngang (Wipe)', desc: 'Gọn gàng, sắc nét' },
-  { value: 'zoom', label: 'Phóng to (Zoom)', desc: 'Tạo chiều sâu khi chuyển chương' },
-  { value: 'split', label: 'Tách mở (Split)', desc: 'Mở màn ấn tượng' },
+  { value: 'wipe', label: 'Quét ngang (Wipe)', desc: 'Gọn gàng, rõ mạch chuyển ý' },
+  { value: 'zoom', label: 'Phóng chiều sâu (Zoom)', desc: 'Tạo chiều sâu khi chuyển chương' },
+  { value: 'split', label: 'Tách mở (Split)', desc: 'Mở màn từ tâm sang hai bên' },
+  { value: 'strips', label: 'Lướt chéo (Strips)', desc: 'Quét chéo hiện đại, giàu năng lượng' },
   { value: 'none', label: 'Không hiệu ứng', desc: 'Chuyển slide tức thì' },
 ];
 
 export const ANIMATION_OPTIONS: { value: AnimationType; label: string; desc: string }[] = [
+  { value: 'stagger_slide', label: 'Trượt theo mạch (Flow)', desc: 'Các khối lướt lần lượt từ trái sang phải đúng logic đọc' },
+  { value: 'cascade_axis', label: 'Mở theo trục (Axis Bloom)', desc: 'Trục chính vẽ ra trước rồi từng nhánh/thẻ nở theo nhịp' },
+  { value: 'pop_spring', label: 'Bật nảy mượt (Spring Pop)', desc: 'Nảy nhẹ đàn hồi hiện đại cho thẻ KPI, bước & biểu đồ' },
+  { value: 'blur_reveal', label: 'Hiện sắc nét (Blur Focus)', desc: 'Từ mờ nhẹ lấy nét sắc gọn kiểu Apple Keynote' },
   { value: 'fly_in', label: 'Trượt nổi (Float Up)', desc: 'Trượt nhẹ từ dưới lên kèm mờ dần' },
   { value: 'fade_in', label: 'Mờ hiện (Fade In)', desc: 'Xuất hiện thanh lịch, không gây rối mắt' },
   { value: 'wipe_in', label: 'Quét lên (Wipe Up)', desc: 'Mở nội dung theo chiều dọc rõ ràng' },

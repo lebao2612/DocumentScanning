@@ -89,6 +89,49 @@ def parse_page_range(page_range: Optional[str], total_pages: int) -> List[int]:
     return sorted(selected)
 
 
+_STRAY_DIACRITIC_LINE_RE = re.compile(r"^[`^~´¨¸,.;:'\"|_\\/\-–—•·\s]+$")
+_BOILERPLATE_LINE_RE = re.compile(
+    r"(?i)^(downloaded\s+by\b.*|lOMoARcPSD\|.*|studocu\s+is\s+not\s+sponsored.*|"
+    r"this\s+document\s+is\s+available\s+free\s+of\s+charge.*|scan\s+to\s+open\s+on\s+studocu.*)$"
+)
+
+
+def _clean_extracted_page_text(raw_text: str) -> str:
+    """
+    Removes PDF vector diacritic noise lines (e.g. lone '`', '^', ',,', '.') and
+    common document-sharing watermarks while preserving real content & formulas.
+    """
+    cleaned_lines: List[str] = []
+    for line in (raw_text or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            if cleaned_lines and cleaned_lines[-1] != "":
+                cleaned_lines.append("")
+            continue
+        if _BOILERPLATE_LINE_RE.match(stripped):
+            continue
+        if _STRAY_DIACRITIC_LINE_RE.match(stripped):
+            continue
+        cleaned_lines.append(stripped)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(cleaned_lines)).strip()
+
+
+def _extract_pdf_page_visual_text(page) -> str:
+    """
+    Extracts text in true visual top-to-bottom, left-to-right reading order using
+    PyMuPDF text blocks sorted by (y0, x0), avoiding PDF drawing-stream misordering.
+    """
+    blocks = page.get_text("blocks") or []
+    text_blocks = [b for b in blocks if len(b) >= 7 and b[6] == 0 and (b[4] or "").strip()]
+    if not text_blocks:
+        return _clean_extracted_page_text(page.get_text("text") or "")
+
+    # Cluster nearby lines by Y (4pt tolerance) then sort left-to-right by X
+    text_blocks.sort(key=lambda b: (round(float(b[1]) / 4.0), float(b[0])))
+    parts = [str(b[4]).strip() for b in text_blocks]
+    return _clean_extracted_page_text("\n".join(parts))
+
+
 def _extract_docx_text(raw_bytes: bytes, filename: str) -> str:
     """Extracts paragraphs (preserving heading hierarchy) and tables in exact document order."""
     doc = DocxDocument(BytesIO(raw_bytes))
@@ -116,7 +159,15 @@ def _extract_docx_text(raw_bytes: bytes, filename: str) -> str:
             tbl = DocxTable(child, doc)
             rows_md: List[str] = []
             for r_idx, row in enumerate(tbl.rows):
-                cells = [re.sub(r"\s+", " ", c.text.strip()).replace("|", "/") for c in row.cells]
+                # Deduplicate horizontally merged cells referencing the same underlying <w:tc>
+                seen_tcs = set()
+                cells: List[str] = []
+                for c in row.cells:
+                    tc_id = id(c._tc)
+                    if tc_id in seen_tcs:
+                        continue
+                    seen_tcs.add(tc_id)
+                    cells.append(re.sub(r"\s+", " ", c.text.strip()).replace("|", "/"))
                 if not any(cells):
                     continue
                 rows_md.append("| " + " | ".join(cells) + " |")
@@ -156,8 +207,7 @@ def _extract_pdf_hybrid(
 
         for p_idx in page_indices:
             page = doc[p_idx]
-            raw_text = (page.get_text("text") or "").strip()
-            clean_text = re.sub(r"\n{3,}", "\n\n", raw_text)
+            clean_text = _extract_pdf_page_visual_text(page)
 
             if len(clean_text) >= MIN_DIGITAL_TEXT_CHARS:
                 text_pages.append(f"--- [{filename} • Trang {p_idx + 1}] ---\n{clean_text}")

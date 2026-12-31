@@ -14,9 +14,17 @@ Kiểm tra máy chủ backend, phiên bản API, số lượng theme và trạng
 ```json
 {
   "status": "healthy",
-  "version": "2.0.0",
+  "version": "2.2.0",
   "gemini_api_key_configured": true,
-  "themes_count": 8
+  "themes_count": 8,
+  "limits": {
+    "rate_limit_per_minute": 5,
+    "rate_limit_per_day": 25,
+    "max_total_upload_mb": 35,
+    "max_doc_file_mb": 30,
+    "max_image_file_mb": 8,
+    "max_image_files": 15
+  }
 }
 ```
 
@@ -70,22 +78,28 @@ Trả về đúng ảnh nền PNG 1600×900 được dùng khi xuất PowerPoint
 
 ## 3. Dữ liệu Mẫu để Trải nghiệm nhanh
 
-### `GET /api/sample-plan`
-Trả về một đối tượng `LessonPlan` mẫu hoàn chỉnh nhiều chương để kiểm thử giao diện Studio, chọn nền, hiệu ứng và xuất `.pptx` / `.docx` ngay lập tức mà không cần gọi Gemini API.
+### `GET /api/sample-plan` & `GET /api/sample-research-plan`
+Trả về một đối tượng `LessonPlan` mẫu hoàn chỉnh (giáo án nhiều chương hoặc bài thuyết trình nghiên cứu đầy đủ biểu đồ/bảng/KPI/timeline & gợi ý số liệu) để kiểm thử ngay lập tức mà không cần gọi Gemini API.
 
-- **Response `200 OK`**: JSON `LessonPlan`.
+### `GET /api/rules?kind=universal|lesson_plan|research_deck|docx`
+Trả về nội dung bộ quy tắc chuyển đổi tổng quát Markdown đang áp dụng trên hệ thống.
+
+### `POST /api/validate-plan`
+Kiểm tra & chuẩn hóa một đối tượng `LessonPlan` theo bộ quy tắc tổng quát DOCX & PPTX (`audit_before`, `audit_after`, `normalized_plan`).
 
 ---
 
 ## 4. Quét ảnh viết tay bằng AI
 
 ### `POST /api/scan`
-Nhận 1 hoặc nhiều trang ảnh viết tay theo thứ tự, áp dụng bộ quy tắc tại `backend/rules/slide_generation_rules.md` cùng Gemini Vision API để trích xuất thành `LessonPlan` có cấu trúc.
+Nhận 1 hoặc nhiều tài liệu (Ảnh `jpg/jpeg/png/webp/bmp/tiff`, PDF `.pdf`, Word `.docx`, Text/Markdown `.txt/.md`) theo thứ tự, trích xuất theo đúng thứ tự đọc thị giác và gửi Gemini Vision/Text API để sinh `LessonPlan` đã qua chuẩn hóa tự động.
 
 - **Content-Type**: `multipart/form-data`
 - **Form Fields**:
-  - `files` *(bắt buộc, nhiều file)*: các file ảnh (`jpg`, `jpeg`, `png`, `webp`).
+  - `files` *(bắt buộc, nhiều file)*: ảnh, PDF, DOCX, TXT/MD.
   - `expand_abbreviations` *(boolean, mặc định `true`)*: bật/tắt chuẩn hóa chữ viết tắt tiếng Việt theo ngữ cảnh.
+  - `mode` *(mặc định `"lesson_plan"`)*: `"lesson_plan"` hoặc `"research_deck"`.
+  - `page_range` *(tùy chọn)*: khoảng trang PDF, ví dụ `"1-20"` hoặc `"3, 5-12"`.
 
 **Response `200 OK`**: JSON `LessonPlan` đầy đủ `chapters`, `sections`, `items`, `layout`, `summary`, `style`.
 

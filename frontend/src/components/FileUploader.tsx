@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { toast } from 'sonner';
 import { UploadCloud, X, ChevronLeft, ChevronRight, FileText, FileType2 } from 'lucide-react';
@@ -86,7 +86,21 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
     [files, onFilesChange]
   );
 
+  const filesRef = useRef<UploadFileWithPreview[]>(files);
+  filesRef.current = files;
+
+  // Revoke object URLs on unmount to avoid browser memory leaks
+  useEffect(() => {
+    return () => {
+      filesRef.current.forEach((f) => {
+        if (f.preview) URL.revokeObjectURL(f.preview);
+      });
+    };
+  }, []);
+
   const removeFile = (id: string) => {
+    const target = files.find((f) => f.id === id);
+    if (target?.preview) URL.revokeObjectURL(target.preview);
     onFilesChange(files.filter((f) => f.id !== id));
   };
 
@@ -102,7 +116,7 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
     accept: {
-      'image/*': ['.jpeg', '.jpg', '.png', '.webp', '.heic'],
+      'image/*': ['.jpeg', '.jpg', '.png', '.webp', '.bmp', '.tif', '.tiff'],
       'application/pdf': ['.pdf'],
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
       'text/plain': ['.txt', '.md'],

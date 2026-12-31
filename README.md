@@ -6,26 +6,22 @@
 
 ## Tính năng nổi bật
 
-### 1. Quét ảnh viết tay thông minh & Đa lĩnh vực (Domain-Aware OCR)
-- Hỗ trợ kéo/thả nhiều trang ảnh liên tiếp (`PNG`, `JPG`, `JPEG`, `WEBP`) và **sắp xếp lại thứ tự trang** trước khi gửi AI.
-- Tự nhận diện ngữ cảnh môn học (Toán, Lý, Hóa, Sinh, Văn, Sử, Địa, Kinh tế, Luật, Tin học, Ngoại ngữ, Ghi chú công việc…), **bảo toàn tuyệt đối công thức, số liệu, ký hiệu khoa học** (`n²`, `H2O`, `T`, `f(x)`…) và tùy chọn **chuẩn hóa chữ viết tắt tiếng Việt**.
-- Đọc hiểu cấu trúc ghi chép trực quan: sơ đồ ngoặc nhọn `{`, mũi tên `→`, dấu nhấn `*`, bảng đối chiếu, bài tập thực hành.
-- Tự động gộp nội dung liên trang, **phân cấp theo Chương / Bài → Mục lớn → Ý chi tiết**, và **đánh số liền mạch** (`I, II, III...`) ngay cả khi vở gốc bị nhảy/lặp số.
-- Bộ quy tắc chuyển đổi được tách riêng ra file Markdown tiếng Việt dễ chỉnh sửa tại [`backend/rules/slide_generation_rules.md`](backend/rules/slide_generation_rules.md).
+### 1. Quét tài liệu đa định dạng & Đa lĩnh vực (Domain-Aware AI)
+- Hỗ trợ kéo/thả nhiều trang ảnh liên tiếp (`PNG`, `JPG`, `JPEG`, `WEBP`, `BMP`, `TIFF`), **PDF (`.pdf`)** (đọc theo đúng thứ tự thị giác `(y0, x0)`, lọc rác dấu/watermark tự động & render trang scan bằng PyMuPDF), **Word (`.docx`)** (giữ cấp Heading & chống lặp ô gộp bảng), và **Text/Markdown (`.txt`, `.md`)**.
+- Hỗ trợ 2 chế độ: **Số hóa Giáo án / Vở ghi viết tay (`lesson_plan`)** và **Tổng hợp Bài Thuyết Trình Nghiên Cứu (`research_deck`)** có Biểu đồ native, Bảng, KPI, Timeline, Speaker Notes và Slide mẫu gợi ý nguồn số liệu.
+- Tự nhận diện ngữ cảnh môn học, **bảo toàn tuyệt đối công thức, số liệu, ký hiệu khoa học** (`n²`, `H2O`, `T`, `f(x)`…) và tùy chọn **chuẩn hóa chữ viết tắt tiếng Việt**.
+- Bộ quy tắc chuyển đổi tổng quát cho cả **DOCX & PPTX** được tách riêng dễ chỉnh sửa tại [`backend/rules/universal_conversion_rules.md`](backend/rules/universal_conversion_rules.md), [`backend/rules/docx_generation_rules.md`](backend/rules/docx_generation_rules.md), [`backend/rules/slide_generation_rules.md`](backend/rules/slide_generation_rules.md), và [`backend/rules/research_deck_rules.md`](backend/rules/research_deck_rules.md) kèm bộ thực thi chuẩn hóa tự động [`backend/services/conversion_rules.py`](backend/services/conversion_rules.py).
 
-### 2. Bố cục tự cân đối & Tự động tách trang chống bí chữ
-- AI tự chọn layout phù hợp nhất cho từng mục trong 6 kiểu bố cục: **Thẻ lưới (`cards`)**, **2 Cột cân đối (`two_columns`)**, **So sánh 2 vế (`comparison`)**, **Quy trình đánh số (`numbered_steps`)**, **Điểm nhấn trọng tâm (`highlight`)**, và **Danh sách phân cấp (`bullets`)**.
-- **Khóa trục ngang tuyệt đối (0px lệch)**: Mọi thẻ/cột trong cùng một hàng đều căn thẳng hàng tiêu đề, đường kẻ phân cách, dòng nội dung đầu tiên và hộp `★ Trọng tâm` (dùng CSS `subgrid` trên Web và tính dòng thực tế trên PPTX).
-- **Tự động tách trang thông minh (Content-Aware Auto-Pagination)**: Khóa sàn cỡ chữ dễ đọc (`≥ 14pt` nội dung, `≥ 16.5pt` tiêu đề); nếu mục có quá nhiều ý hoặc dòng dài, hệ thống tự động tách sang slide `(1/2)`, `(2/2)` cho thoáng đẹp thay vì ép nhỏ chữ.
-- Hỗ trợ nút **AI chia bố cục** (`POST /api/optimize-layout`) để AI sắp xếp lại bố cục bất cứ lúc nào sau khi chỉnh sửa thủ công.
+### 2. 10 Kiểu Bố cục tự cân đối & Tự động phân trang không cắt xén dữ liệu
+- Hỗ trợ đầy đủ 10 kiểu bố cục: **Thẻ lưới (`cards`)**, **2 Cột cân đối (`two_columns`)**, **So sánh 2 vế (`comparison`)**, **Quy trình đánh số (`numbered_steps`)**, **Dòng thời gian (`timeline`)**, **Chỉ số KPI (`stats_kpi`)**, **Biểu đồ Native (`chart` — Cột/Đường/Tròn)**, **Bảng ma trận (`table`)**, **Điểm nhấn trọng tâm (`highlight`)**, và **Danh sách phân cấp (`bullets`)**.
+- **Khóa trục ngang tuyệt đối (0px lệch)**: Mọi thẻ/cột trong cùng một hàng đều căn thẳng hàng tiêu đề, đường kẻ phân cách, dòng nội dung đầu tiên và hộp `★ Trọng tâm` (CSS `subgrid` trên Web và tính dòng thực tế trên PPTX).
+- **Không cắt bỏ âm thầm dữ liệu (Zero Silent Truncation)**: Tự động phân trang cân đối cho bảng dài `> 7` hàng (giữ nguyên hàng tiêu đề), `> 4` thẻ KPI, `> 6` chương Mục lục, và mọi nội dung dày chữ; chống thẻ lẻ `[3, 1]` → `[2, 2]`.
+- Hỗ trợ nút **AI chia bố cục** (`POST /api/optimize-layout`) và **Kiểm tra chuẩn quy tắc** (`POST /api/validate-plan`).
 
-### 3. Hybrid PowerPoint Studio — Chỉnh sửa trực tiếp trên Web
-- **Giao diện 3 cột chuẩn PowerPoint**:
-  - **Cột trái**: Quản lý danh sách slide (thêm slide mới, nhân bản, đổi thứ tự lên/xuống, xóa slide).
-  - **Ở giữa**: Mặt slide 16:9 tương tác trực tiếp — **nhấp thẳng vào bất kỳ chữ nào để sửa**, thêm dòng nội dung, và thanh **Ghi chú người thuyết trình (Speaker Notes)** ngay bên dưới.
-  - **Thanh Ribbon trên & Cột phải (Inspector)**: Đổi **Font chữ**, phóng to/thu nhỏ tỷ lệ cỡ chữ (`A- / A+`), **B / I / U**, căn lề, màu chữ, đổi **Layout**, **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`).
-- **Chèn & kéo-thả tự do đối tượng trên slide**: Chèn thêm **Textbox**, **Ảnh minh họa từ máy**, **Hình chữ nhật**, **Hình tròn**, **Mũi tên**, **Hộp chú thích** — kéo thả vị trí, kéo góc phóng to/thu nhỏ, chỉnh màu/viền/chữ và xuất ra đúng tọa độ đó trong `.pptx`.
-- **Trình chiếu thử & Điều khiển bàn phím**: Hỗ trợ phím `←` / `→` / `PageUp` / `PageDown` chuyển slide ngay trong Studio và chế độ **Trình chiếu toàn màn hình** (`Space` / `Enter` / `ESC`).
+### 3. Hybrid PowerPoint Studio — Tương tác Kéo-Thả & Thiết kế chuẩn cho MỌI Component
+- **Mọi thành phần trên PPT đều tương tác trực tiếp**: Kéo-thả, thay đổi kích thước (resize), bắt dính căn lề thông minh (**Smart Snap Guides**), đẩy nhẹ bằng phím mũi tên, khóa vị trí, chỉnh lớp Z-order, và tùy chỉnh màu nền/viền/nhấn/chữ/cỡ chữ riêng cho **từng khối gốc** (Thẻ, Cột, Bước, KPI, Biểu đồ, Bảng, Timeline, Banner, Tiêu đề, Mục lục…) lẫn **8 loại đối tượng tự do** (`Chữ`, `Ảnh`, `Hình chữ nhật`, `Hình tròn`, `Mũi tên`, `Chú thích`, `Đường kẻ`, `Huy hiệu`) — ánh xạ **1:1** ra file `.pptx`.
+- **Tương tác Native trong Microsoft PowerPoint**: Các thành phần tổng hợp (Card, KPI, Step, Comparison, Column, Timeline, TOC card) được xuất dưới dạng **PowerPoint Group (`<p:grpSp>`)** chuẩn OOXML kéo cả khối mượt mà nhưng vẫn nhấp đúp sửa từng chữ; Biểu đồ và Bảng luôn giữ dạng **Native editable** để chỉnh số liệu Excel & từng ô trực tiếp.
+- **Xuất Word (`.docx`) chuẩn xuất bản**: Khổ A4/Letter, đồng bộ Font tiếng Việt, Header chạy trang + số trang `Trang X / Y`, Heading Outline hỗ trợ Navigation Pane, tự động lặp tiêu đề bảng qua trang (`w:tblHeader`), chống tách dòng (`w:cantSplit`), nhúng **ảnh biểu đồ PNG độ phân giải cao** + bảng số liệu, bố cục riêng cho So sánh / Quy trình / Timeline, kèm Speaker Notes & ảnh chèn từ Studio.
 
 ### 4. 8 Mẫu Background HD & Hiệu ứng PowerPoint chuẩn OOXML
 - **8 bộ mẫu nền HD (1600×900)** thiết kế riêng cho từng loại slide (*Trang bìa*, *Chuyển Chương*, *Nội dung*, *Kết thúc*):
@@ -124,7 +120,7 @@ DocumentScanning/
 | :--- | :--- |
 | **Frontend** | React 18, TypeScript, Vite, Tailwind CSS, Axios, React Dropzone, Lucide React, Sonner |
 | **Backend** | Python 3.11+, FastAPI, Uvicorn, Pydantic v2 |
-| **AI / OCR** | Google Gemini Vision API (`google-generativeai`) |
+| **AI / OCR** | Google Gemini Vision API (`google-genai`), PyMuPDF (`pymupdf`) |
 | **Tạo tài liệu & Đồ họa** | `python-pptx`, `python-docx`, `lxml` (OOXML), `Pillow` (HD background rendering) |
 | **Triển khai** | Docker & Docker Compose |
 

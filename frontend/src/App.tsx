@@ -192,7 +192,15 @@ export const App: React.FC = () => {
       const a = document.createElement('a');
       a.href = url;
       const cleanTitle = scannedPlan.title
-        ? scannedPlan.title.replace(/[^\w\s-]/gi, '_').replace(/\s+/g, '_')
+        ? scannedPlan.title
+            .replace(/đ/g, 'd')
+            .replace(/Đ/g, 'D')
+            .normalize('NFKD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-zA-Z0-9\s-]/g, '_')
+            .replace(/\s+/g, '_')
+            .replace(/_+/g, '_')
+            .replace(/^_+|_+$/g, '') || 'so_hoa'
         : 'so_hoa';
       a.download = `Giao_an_${cleanTitle}.${format}`;
       document.body.appendChild(a);
@@ -389,7 +397,7 @@ export const App: React.FC = () => {
                       Khoảng trang PDF muốn chuyển sang Slide (tùy chọn)
                     </div>
                     <p className="text-[11px] text-rose-800/80">
-                      Để trống để đọc toàn bộ file PDF (tối đa 120 trang chữ), hoặc nhập ví dụ: <code className="bg-white px-1 rounded border border-rose-200">1-20</code> hay <code className="bg-white px-1 rounded border border-rose-200">5, 10-18</code>.
+                      Để trống để đọc toàn bộ file PDF (tối đa 80 trang chữ / 20 trang ảnh scan), hoặc nhập ví dụ: <code className="bg-white px-1 rounded border border-rose-200">1-20</code> hay <code className="bg-white px-1 rounded border border-rose-200">5, 10-18</code>.
                     </p>
                   </div>
                   <input

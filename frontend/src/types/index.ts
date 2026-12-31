@@ -15,11 +15,40 @@ export type LayoutType =
   | 'timeline';
 
 export type ChartKind = 'bar' | 'line' | 'pie';
-export type TransitionType = 'fade' | 'push' | 'wipe' | 'zoom' | 'split' | 'none';
-export type AnimationType = 'fade_in' | 'fly_in' | 'wipe_in' | 'zoom_in' | 'none';
+export type DesignStyle = 'modern_bento' | 'editorial_minimal' | 'bold_swiss' | 'classic_card';
+export type TransitionType =
+  | 'cover_slide'
+  | 'reveal'
+  | 'fade'
+  | 'push'
+  | 'wipe'
+  | 'zoom'
+  | 'split'
+  | 'dissolve'
+  | 'strips'
+  | 'none';
+export type AnimationType =
+  | 'stagger_slide'
+  | 'pop_spring'
+  | 'blur_reveal'
+  | 'cascade_axis'
+  | 'fly_in'
+  | 'fade_in'
+  | 'wipe_in'
+  | 'zoom_in'
+  | 'none';
 export type AnimationTrigger = 'auto' | 'on_click';
 export type TextAlignType = 'left' | 'center' | 'right';
-export type OverlayKind = 'text' | 'image' | 'rect' | 'circle' | 'arrow' | 'callout';
+export type OverlayKind =
+  | 'text'
+  | 'image'
+  | 'rect'
+  | 'circle'
+  | 'arrow'
+  | 'callout'
+  | 'line'
+  | 'badge';
+export type DocxPageSize = 'A4' | 'Letter';
 
 export interface ChartSeries {
   name: string;
@@ -67,16 +96,31 @@ export interface OverlayElement {
   image_data?: string | null;
   fill_color?: string | null;
   border_color?: string | null;
+  border_width?: number | null;
   text_color?: string | null;
   font_size?: number | null;
   bold?: boolean;
   italic?: boolean;
+  underline?: boolean;
   align?: TextAlignType;
+  rotation?: number;
+  opacity?: number;
+  z_index?: number;
+  locked?: boolean;
 }
 
 export interface BlockOffset {
   dx: number;
   dy: number;
+  dw?: number;
+  dh?: number;
+  bg_color?: string | null;
+  border_color?: string | null;
+  accent_color?: string | null;
+  text_color?: string | null;
+  font_scale?: number | null;
+  z_index?: number | null;
+  locked?: boolean;
 }
 
 export interface SlideOverride {
@@ -130,6 +174,7 @@ export interface ChapterItem {
 
 export interface PresentationStyle {
   theme_id: string;
+  design_style?: DesignStyle;
   font_family?: string;
   custom_bg_color?: string | null;
   custom_bg_image?: string | null;
@@ -139,6 +184,10 @@ export interface PresentationStyle {
   include_toc: boolean;
   include_chapter_dividers: boolean;
   include_closing: boolean;
+  docx_page_size?: DocxPageSize;
+  docx_include_speaker_notes?: boolean;
+  docx_include_research_suggestions?: boolean;
+  docx_chapter_page_breaks?: boolean;
 }
 
 export interface LessonPlan {

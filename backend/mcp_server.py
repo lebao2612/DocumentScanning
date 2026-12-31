@@ -50,10 +50,12 @@ from models.schemas import (
 from services.ai_service import (
     get_sample_lesson_plan,
     get_sample_research_plan,
+    load_rulebook,
     load_slide_generation_rules,
     optimize_lesson_plan_layout,
     parse_lesson_plan_inputs,
 )
+from services.conversion_rules import audit_lesson_plan, normalize_lesson_plan
 from services.doc_service import generate_ppt, generate_word
 from services.input_extractor import ALL_SUPPORTED_EXTS, extract_documents
 from services.themes import list_themes as get_theme_catalog
@@ -159,8 +161,35 @@ def list_themes() -> str:
             "table",
             "timeline",
         ],
-        "transitions": ["none", "fade", "push", "wipe", "zoom", "split"],
-        "animations": ["none", "fade_in", "fly_in", "wipe_in", "zoom_in"],
+        "design_styles": [
+            "modern_bento",
+            "editorial_minimal",
+            "bold_swiss",
+            "classic_card",
+        ],
+        "transitions": [
+            "cover_slide",
+            "reveal",
+            "dissolve",
+            "fade",
+            "push",
+            "wipe",
+            "zoom",
+            "split",
+            "strips",
+            "none",
+        ],
+        "animations": [
+            "stagger_slide",
+            "cascade_axis",
+            "pop_spring",
+            "blur_reveal",
+            "fly_in",
+            "fade_in",
+            "wipe_in",
+            "zoom_in",
+            "none",
+        ],
         "themes": get_theme_catalog(),
     }
     return json.dumps(payload, ensure_ascii=False, indent=2)
@@ -370,6 +399,39 @@ def convert_to_deck(
 # ============================================================
 # RESOURCES
 # ============================================================
+
+
+@mcp.tool()
+def validate_deck_rules(plan_json: str) -> str:
+    """
+    Kiểm tra và chuẩn hóa LessonPlan JSON theo bộ quy tắc tổng quát DOCX & PPTX
+    (số thứ tự đơn gọn, gạch đầu dòng dọc, bảng/biểu đồ đồng bộ, chống bịa chương).
+    """
+    plan = LessonPlan.model_validate_json(plan_json)
+    before = audit_lesson_plan(plan)
+    normalized = normalize_lesson_plan(plan)
+    after = audit_lesson_plan(normalized)
+    return json.dumps(
+        {
+            "audit_before": before,
+            "audit_after": after,
+            "normalized_plan": normalized.model_dump(),
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+
+
+@mcp.resource("rules://universal")
+def resource_universal_rules() -> str:
+    """Bộ quy tắc tổng quát chuyển đổi đa định dạng sang Word (.docx) và PowerPoint (.pptx)."""
+    return load_rulebook("universal")
+
+
+@mcp.resource("rules://docx")
+def resource_docx_rules() -> str:
+    """Bộ quy tắc tổng quát xuất tài liệu Microsoft Word (.docx) chuẩn in ấn."""
+    return load_rulebook("docx")
 
 
 @mcp.resource("rules://lesson-plan")

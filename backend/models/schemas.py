@@ -19,11 +19,34 @@ LayoutType = Literal[
 ]
 
 ChartKind = Literal["bar", "line", "pie"]
-TransitionType = Literal["fade", "push", "wipe", "zoom", "split", "none"]
-AnimationType = Literal["fade_in", "fly_in", "wipe_in", "zoom_in", "none"]
+DesignStyle = Literal["modern_bento", "editorial_minimal", "bold_swiss", "classic_card"]
+TransitionType = Literal[
+    "fade",
+    "push",
+    "wipe",
+    "zoom",
+    "split",
+    "cover_slide",
+    "reveal",
+    "dissolve",
+    "strips",
+    "none",
+]
+AnimationType = Literal[
+    "stagger_slide",
+    "pop_spring",
+    "blur_reveal",
+    "cascade_axis",
+    "fade_in",
+    "fly_in",
+    "wipe_in",
+    "zoom_in",
+    "none",
+]
 AnimationTrigger = Literal["auto", "on_click"]
 TextAlignType = Literal["left", "center", "right"]
-OverlayKind = Literal["text", "image", "rect", "circle", "arrow", "callout"]
+OverlayKind = Literal["text", "image", "rect", "circle", "arrow", "callout", "line", "badge"]
+DocxPageSize = Literal["A4", "Letter"]
 
 
 class ChartSeries(BaseModel):
@@ -75,22 +98,37 @@ class OverlayElement(BaseModel):
     kind: OverlayKind = Field("text", description="Overlay element type")
     x: float = Field(10.0, ge=0.0, le=98.0, description="Left offset in % of slide width")
     y: float = Field(15.0, ge=0.0, le=98.0, description="Top offset in % of slide height")
-    w: float = Field(28.0, ge=2.0, le=100.0, description="Width in % of slide width")
-    h: float = Field(16.0, ge=2.0, le=100.0, description="Height in % of slide height")
+    w: float = Field(28.0, ge=1.0, le=100.0, description="Width in % of slide width")
+    h: float = Field(16.0, ge=0.5, le=100.0, description="Height in % of slide height")
     text: Optional[str] = Field(None, description="Text inside textbox or shape")
     image_data: Optional[str] = Field(None, description="Base64 data URL for image elements")
     fill_color: Optional[str] = Field(None, description="Hex fill color or 'transparent'")
     border_color: Optional[str] = Field(None, description="Hex border color or 'none'")
+    border_width: Optional[float] = Field(1.5, ge=0.5, le=8.0, description="Border stroke width in pt")
     text_color: Optional[str] = Field(None, description="Hex text color")
     font_size: Optional[float] = Field(16.0, ge=8.0, le=72.0, description="Font size in pt")
     bold: bool = False
     italic: bool = False
+    underline: bool = False
     align: TextAlignType = "left"
+    rotation: float = Field(0.0, ge=-360.0, le=360.0, description="Clockwise rotation angle in degrees")
+    opacity: float = Field(1.0, ge=0.1, le=1.0, description="Visual opacity 0.1..1.0")
+    z_index: int = Field(0, description="Layer stacking order (higher renders in front)")
+    locked: bool = Field(False, description="When True, prevents accidental dragging/resizing in Studio")
 
 
 class BlockOffset(BaseModel):
-    dx: float = Field(0.0, description="Horizontal offset in % of slide width")
-    dy: float = Field(0.0, description="Vertical offset in % of slide height")
+    dx: float = Field(0.0, ge=-95.0, le=95.0, description="Horizontal offset in % of slide width")
+    dy: float = Field(0.0, ge=-95.0, le=95.0, description="Vertical offset in % of slide height")
+    dw: float = Field(0.0, ge=-80.0, le=95.0, description="Width delta in % of slide width")
+    dh: float = Field(0.0, ge=-80.0, le=95.0, description="Height delta in % of slide height")
+    bg_color: Optional[str] = Field(None, description="Optional per-block background hex override")
+    border_color: Optional[str] = Field(None, description="Optional per-block border hex override")
+    accent_color: Optional[str] = Field(None, description="Optional per-block accent/strip hex override")
+    text_color: Optional[str] = Field(None, description="Optional per-block text hex override")
+    font_scale: Optional[float] = Field(None, ge=0.7, le=1.4, description="Optional per-block font scale")
+    z_index: Optional[int] = Field(None, description="Optional layer ordering")
+    locked: bool = Field(False, description="When True, prevents accidental dragging/resizing in Studio")
 
 
 class SlideOverride(BaseModel):
@@ -222,6 +260,10 @@ class PresentationStyle(BaseModel):
         "academic_navy",
         description="Selected sample background theme identifier",
     )
+    design_style: DesignStyle = Field(
+        "modern_bento",
+        description="Overall slide visual language: 'modern_bento', 'editorial_minimal', 'bold_swiss', or 'classic_card'",
+    )
     font_family: str = Field(
         "Segoe UI",
         description="Default presentation font family",
@@ -235,11 +277,11 @@ class PresentationStyle(BaseModel):
         description="Optional global custom background image data URL",
     )
     transition: TransitionType = Field(
-        "fade",
+        "cover_slide",
         description="Slide-to-slide transition effect",
     )
     animation: AnimationType = Field(
-        "fly_in",
+        "stagger_slide",
         description="Content entrance animation style",
     )
     animation_trigger: AnimationTrigger = Field(
@@ -257,6 +299,23 @@ class PresentationStyle(BaseModel):
     include_closing: bool = Field(
         True,
         description="Include a closing summary / Thank You slide",
+    )
+    # Word (.docx) universal export options
+    docx_page_size: DocxPageSize = Field(
+        "A4",
+        description="Page size for Word exports ('A4' or 'Letter')",
+    )
+    docx_include_speaker_notes: bool = Field(
+        True,
+        description="Include presenter/extended speaker notes callouts in Word export",
+    )
+    docx_include_research_suggestions: bool = Field(
+        True,
+        description="Include research data suggestion callouts in Word export",
+    )
+    docx_chapter_page_breaks: bool = Field(
+        False,
+        description="Start each chapter (from chapter 2 onward) on a new page in Word export",
     )
 
 

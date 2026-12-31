@@ -32,6 +32,12 @@ import { LAYOUT_OPTIONS } from '../data/themes';
 import { ThemePicker } from './ThemePicker';
 import { SlidePreview } from './SlidePreview';
 import { WordPreview } from './WordPreview';
+import {
+  buildDeleteIndexMap,
+  buildSwapIndexMap,
+  remapOverridesOnChapterChange,
+  remapOverridesOnSectionChange,
+} from '../utils/slideOverrides';
 
 interface LessonEditorProps {
   plan: LessonPlan;
@@ -148,7 +154,15 @@ export const LessonEditor: React.FC<LessonEditorProps> = ({
   };
 
   const removeChapter = (chIdx: number) => {
-    updateChapters(plan.chapters.filter((_, idx) => idx !== chIdx));
+    const nextOverrides = remapOverridesOnChapterChange(
+      plan.slide_overrides,
+      buildDeleteIndexMap(plan.chapters.length, chIdx)
+    );
+    commitPlanChange({
+      ...plan,
+      chapters: plan.chapters.filter((_, idx) => idx !== chIdx),
+      slide_overrides: nextOverrides,
+    });
   };
 
   const moveChapter = (chIdx: number, dir: -1 | 1) => {
@@ -157,7 +171,11 @@ export const LessonEditor: React.FC<LessonEditorProps> = ({
     const copy = [...plan.chapters];
     const [moved] = copy.splice(chIdx, 1);
     copy.splice(target, 0, moved);
-    updateChapters(copy);
+    const nextOverrides = remapOverridesOnChapterChange(
+      plan.slide_overrides,
+      buildSwapIndexMap(plan.chapters.length, chIdx, target)
+    );
+    commitPlanChange({ ...plan, chapters: copy, slide_overrides: nextOverrides });
   };
 
   const updateChapterField = <K extends keyof ChapterItem>(
@@ -187,11 +205,17 @@ export const LessonEditor: React.FC<LessonEditorProps> = ({
 
   const removeSection = (chIdx: number, secIdx: number) => {
     const ch = plan.chapters[chIdx];
-    updateChapterField(
+    const nextOverrides = remapOverridesOnSectionChange(
+      plan.slide_overrides,
       chIdx,
-      'sections',
-      ch.sections.filter((_, idx) => idx !== secIdx)
+      buildDeleteIndexMap(ch.sections.length, secIdx)
     );
+    const chapters = [...plan.chapters];
+    chapters[chIdx] = {
+      ...ch,
+      sections: ch.sections.filter((_, idx) => idx !== secIdx),
+    };
+    commitPlanChange({ ...plan, chapters, slide_overrides: nextOverrides });
   };
 
   const updateSectionField = <K extends keyof SectionItem>(
@@ -769,7 +793,7 @@ export const LessonEditor: React.FC<LessonEditorProps> = ({
             onJumpHandled={() => setJumpToSlideId(null)}
           />
         ) : (
-          <WordPreview plan={plan} />
+          <WordPreview plan={plan} onStyleChange={updateStyle} />
         ))}
     </div>
   );

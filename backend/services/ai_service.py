@@ -23,11 +23,15 @@ from models.schemas import (
     TableData,
 )
 
+from services.conversion_rules import normalize_lesson_plan
+
 logger = logging.getLogger(__name__)
 
 _RULES_DIR = Path(__file__).resolve().parent.parent / "rules"
 _LESSON_RULES_PATH = _RULES_DIR / "slide_generation_rules.md"
 _RESEARCH_RULES_PATH = _RULES_DIR / "research_deck_rules.md"
+_UNIVERSAL_RULES_PATH = _RULES_DIR / "universal_conversion_rules.md"
+_DOCX_RULES_PATH = _RULES_DIR / "docx_generation_rules.md"
 
 
 def load_slide_generation_rules(mode: PresentationMode = "lesson_plan") -> str:
@@ -43,6 +47,23 @@ def load_slide_generation_rules(mode: PresentationMode = "lesson_plan") -> str:
             return path.read_text(encoding="utf-8").strip()
     except Exception as e:
         logger.warning(f"Could not read rules file {path}: {e}")
+    return ""
+
+
+def load_rulebook(kind: Literal["universal", "lesson_plan", "research_deck", "docx"] = "universal") -> str:
+    """Loads any editable Markdown rulebook from backend/rules/ on demand."""
+    mapping = {
+        "universal": _UNIVERSAL_RULES_PATH,
+        "lesson_plan": _LESSON_RULES_PATH,
+        "research_deck": _RESEARCH_RULES_PATH,
+        "docx": _DOCX_RULES_PATH,
+    }
+    path = mapping.get(kind, _UNIVERSAL_RULES_PATH)
+    try:
+        if path.exists():
+            return path.read_text(encoding="utf-8").strip()
+    except Exception as e:
+        logger.warning(f"Could not read rulebook {path}: {e}")
     return ""
 
 
@@ -577,7 +598,7 @@ def parse_lesson_plan_inputs(
         data = _call_gemini_json([prompt] + prepared, temperature=0.15, tier=active_tier)
 
     data["mode"] = "lesson_plan"
-    return LessonPlan(**data)
+    return normalize_lesson_plan(LessonPlan(**data))
 
 
 def parse_lesson_plan_images(
@@ -687,7 +708,7 @@ def _parse_research_deck_inputs(
         data = _call_gemini_json([prompt] + prepared_images, temperature=0.22, tier=synth_tier)
 
     data["mode"] = "research_deck"
-    plan = LessonPlan(**data)
+    plan = normalize_lesson_plan(LessonPlan(**data))
     return plan
 
 
@@ -714,7 +735,7 @@ def optimize_lesson_plan_layout(plan: LessonPlan) -> LessonPlan:
     )
 
     optimized_data = _call_gemini_json([prompt], temperature=0.25, tier="fast_batch")
-    optimized = LessonPlan(**optimized_data)
+    optimized = normalize_lesson_plan(LessonPlan(**optimized_data))
     optimized.mode = plan.mode
     optimized.style = plan.style
     optimized.slide_overrides = plan.slide_overrides
@@ -796,8 +817,10 @@ def get_sample_lesson_plan() -> LessonPlan:
                                 label="02",
                                 title="Âm vị (Ngữ âm)",
                                 details=[
-                                    "Phụ âm: 23 âm vị • Nguyên âm: 16 âm vị",
-                                    "Bán âm: 2 • Thanh điệu: 6 thanh",
+                                    "Phụ âm: 23 âm vị",
+                                    "Nguyên âm: 16 âm vị",
+                                    "Bán âm: 2 âm vị",
+                                    "Thanh điệu: 6 thanh",
                                 ],
                                 highlight="Biến đổi chậm nhất — thay đổi là thay đổi toàn hệ thống",
                             ),

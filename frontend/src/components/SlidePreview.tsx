@@ -20,12 +20,14 @@ import {
   Maximize2,
   MessageSquare,
   Minimize2,
+  Minus,
   MousePointerClick,
   Plus,
   Redo2,
   RotateCcw,
   Square,
   StickyNote,
+  Tag,
   Trash2,
   Type,
   Underline,
@@ -33,7 +35,9 @@ import {
   X,
 } from 'lucide-react';
 import {
+  BlockOffset,
   ChartData,
+  DesignStyle,
   KpiMetric,
   LayoutType,
   LessonPlan,
@@ -50,12 +54,19 @@ import {
 } from '../types';
 import { FONT_OPTIONS, getThemeById } from '../data/themes';
 import { getThemePreviewUrl } from '../services/api';
-import { EditableSlideBlock } from './EditableSlideBlock';
+import { EditableSlideBlock, SnapGuideState } from './EditableSlideBlock';
 import { InlineEditableText } from './InlineEditableText';
 import { OverlayCanvasLayer } from './OverlayCanvasLayer';
 import { RgbColorPickerButton } from './RgbColorPickerButton';
 import { SlideChartVisual } from './SlideChartVisual';
-import { SlideInspector } from './SlideInspector';
+import { SelectedSlideBlock, SlideInspector } from './SlideInspector';
+import {
+  buildDeleteIndexMap,
+  buildInsertIndexMap,
+  buildSwapIndexMap,
+  remapOverridesOnChapterChange,
+  remapOverridesOnSectionChange,
+} from '../utils/slideOverrides';
 
 interface SlidePreviewProps {
   plan: LessonPlan;
@@ -92,9 +103,13 @@ type SlideModel =
   | {
       id: string;
       kind: 'toc';
+      tocPageIdx: number;
+      tocPageCount: number;
       chapters: {
+        origChIdx: number;
         label: string;
         title: string;
+        totalSectionsCount: number;
         sections: { num: string; title: string }[];
       }[];
     }
@@ -106,6 +121,7 @@ type SlideModel =
       title: string;
       overview?: string | null;
       sections: string[];
+      extraSectionsCount: number;
     }
   | {
       id: string;
@@ -114,6 +130,8 @@ type SlideModel =
       secIdx: number;
       chunkIdx: number;
       chunkOffset: number;
+      rowOffset?: number;
+      kpiOffset?: number;
       chapterBadge: string;
       numbering?: string | null;
       rawHeader: string;
@@ -387,6 +405,46 @@ const chunkItems = (
   return out.length ? out : [{ items: [], offset: 0 }];
 };
 
+const chunkTablePages = (
+  td: TableData,
+  maxRows = 7
+): { tableData: TableData; rowOffset: number }[] => {
+  const rows = td.rows || [];
+  if (rows.length <= maxRows) return [{ tableData: td, rowOffset: 0 }];
+  const pages: { tableData: TableData; rowOffset: number }[] = [];
+  for (let start = 0; start < rows.length; start += maxRows) {
+    const isLast = start + maxRows >= rows.length;
+    pages.push({
+      rowOffset: start,
+      tableData: {
+        headers: td.headers,
+        rows: rows.slice(start, start + maxRows),
+        caption: isLast ? td.caption : null,
+      },
+    });
+  }
+  return pages;
+};
+
+const chunkKpiPages = (
+  metrics: KpiMetric[],
+  maxPerSlide = 4
+): { kpiMetrics: KpiMetric[]; kpiOffset: number }[] => {
+  if (!metrics.length) return [{ kpiMetrics: [], kpiOffset: 0 }];
+  if (metrics.length <= maxPerSlide) return [{ kpiMetrics: metrics, kpiOffset: 0 }];
+  const nPages = Math.ceil(metrics.length / maxPerSlide);
+  const base = Math.floor(metrics.length / nPages);
+  const rem = metrics.length % nPages;
+  const out: { kpiMetrics: KpiMetric[]; kpiOffset: number }[] = [];
+  let cursor = 0;
+  for (let p = 0; p < nPages; p++) {
+    const sz = base + (p < rem ? 1 : 0);
+    out.push({ kpiMetrics: metrics.slice(cursor, cursor + sz), kpiOffset: cursor });
+    cursor += sz;
+  }
+  return out;
+};
+
 const buildSlides = (plan: LessonPlan): SlideModel[] => {
   const slides: SlideModel[] = [];
   const chapters = plan.chapters || [];
@@ -405,18 +463,29 @@ const buildSlides = (plan: LessonPlan): SlideModel[] => {
   });
 
   if (style.include_toc && chapters.length > 0) {
-    slides.push({
-      id: 'toc',
-      kind: 'toc',
-      chapters: chapters.slice(0, 6).map((ch, i) => ({
-        label: ch.chapter_number || `Phần ${i + 1}`,
-        title: ch.title,
-        sections: ch.sections.slice(0, 9).map((s, sIdx) => ({
-          num: cleanSectionNumbering(s.numbering, sIdx),
-          title: (s.header || '').trim(),
-        })),
-      })),
-    });
+    const tocPageCount = Math.ceil(chapters.length / 6);
+    for (let tp = 0; tp < tocPageCount; tp++) {
+      const slice = chapters.slice(tp * 6, (tp + 1) * 6);
+      slides.push({
+        id: tp === 0 ? 'toc' : `toc-${tp}`,
+        kind: 'toc',
+        tocPageIdx: tp,
+        tocPageCount,
+        chapters: slice.map((ch, i) => {
+          const origChIdx = tp * 6 + i;
+          return {
+            origChIdx,
+            label: ch.chapter_number || `Phần ${origChIdx + 1}`,
+            title: ch.title,
+            totalSectionsCount: ch.sections.length,
+            sections: ch.sections.slice(0, 9).map((s, sIdx) => ({
+              num: cleanSectionNumbering(s.numbering, sIdx),
+              title: (s.header || '').trim(),
+            })),
+          };
+        }),
+      });
+    }
   }
 
   chapters.forEach((ch, chIdx) => {
@@ -429,14 +498,80 @@ const buildSlides = (plan: LessonPlan): SlideModel[] => {
         chapterLabel: chLabel,
         title: ch.title,
         overview: ch.overview,
-        sections: ch.sections.slice(0, 5).map(formatSectionTitle),
+        sections: ch.sections.slice(0, 10).map(formatSectionTitle),
+        extraSectionsCount: Math.max(0, ch.sections.length - 10),
       });
     }
 
     ch.sections.forEach((sec, secIdx) => {
       const resolved = resolveLayout(sec);
-      const chunks = chunkItems(sec.items || [], resolved);
       const baseTitle = formatSectionTitle(sec);
+
+      if (resolved === 'table' && sec.table_data && sec.table_data.headers?.length) {
+        const tblPages = chunkTablePages(sec.table_data, 7);
+        tblPages.forEach((tp, chunkIdx) => {
+          slides.push({
+            id: `sec-${chIdx}-${secIdx}-${chunkIdx}`,
+            kind: 'content',
+            chIdx,
+            secIdx,
+            chunkIdx,
+            chunkOffset: 0,
+            rowOffset: tp.rowOffset,
+            chapterBadge: `${chLabel} • ${truncateWords(ch.title, 34)}`,
+            numbering: cleanSectionNumbering(sec.numbering),
+            rawHeader: sec.header,
+            title:
+              tblPages.length > 1
+                ? `${baseTitle} (${chunkIdx + 1}/${tblPages.length})`
+                : baseTitle,
+            summary: chunkIdx === 0 ? sec.summary : null,
+            layout: resolved,
+            items: sec.items || [],
+            chartData: sec.chart_data,
+            tableData: tp.tableData,
+            kpiMetrics: sec.kpi_metrics,
+            isDataPlaceholder: Boolean(sec.is_data_placeholder),
+            researchSuggestion: sec.research_suggestion,
+            speakerNotes: chunkIdx === 0 ? sec.speaker_notes : null,
+          });
+        });
+        return;
+      }
+
+      if (resolved === 'stats_kpi' && sec.kpi_metrics && sec.kpi_metrics.length > 0) {
+        const kpiPages = chunkKpiPages(sec.kpi_metrics, 4);
+        kpiPages.forEach((kp, chunkIdx) => {
+          slides.push({
+            id: `sec-${chIdx}-${secIdx}-${chunkIdx}`,
+            kind: 'content',
+            chIdx,
+            secIdx,
+            chunkIdx,
+            chunkOffset: 0,
+            kpiOffset: kp.kpiOffset,
+            chapterBadge: `${chLabel} • ${truncateWords(ch.title, 34)}`,
+            numbering: cleanSectionNumbering(sec.numbering),
+            rawHeader: sec.header,
+            title:
+              kpiPages.length > 1
+                ? `${baseTitle} (${chunkIdx + 1}/${kpiPages.length})`
+                : baseTitle,
+            summary: chunkIdx === 0 ? sec.summary : null,
+            layout: resolved,
+            items: sec.items || [],
+            chartData: sec.chart_data,
+            tableData: sec.table_data,
+            kpiMetrics: kp.kpiMetrics,
+            isDataPlaceholder: Boolean(sec.is_data_placeholder),
+            researchSuggestion: sec.research_suggestion,
+            speakerNotes: chunkIdx === 0 ? sec.speaker_notes : null,
+          });
+        });
+        return;
+      }
+
+      const chunks = chunkItems(sec.items || [], resolved);
       chunks.forEach((chunk, chunkIdx) => {
         slides.push({
           id: `sec-${chIdx}-${secIdx}-${chunkIdx}`,
@@ -507,6 +642,8 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [editMode, setEditMode] = useState(true);
   const [selectedElId, setSelectedElId] = useState<string | null>(null);
+  const [selectedBlock, setSelectedBlock] = useState<SelectedSlideBlock | null>(null);
+  const [snapGuides, setSnapGuides] = useState<SnapGuideState | null>(null);
 
   useEffect(() => {
     if (!jumpToSlideId) return;
@@ -526,6 +663,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
   const fontScale = currentOverride.font_scale || 1;
   const activeTransition = currentOverride.transition || plan.style.transition;
   const activeAnimation = currentOverride.animation || plan.style.animation;
+  const activeDesignStyle: DesignStyle = plan.style?.design_style || 'modern_bento';
 
   const pt = (sizePt: number): string => `${(sizePt * fontScale * 0.1042).toFixed(3)}cqw`;
   const ptFixed = (sizePt: number): string => `${(sizePt * 0.1042).toFixed(3)}cqw`;
@@ -539,6 +677,8 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
 
   useEffect(() => {
     setSelectedElId(null);
+    setSelectedBlock(null);
+    setSnapGuides(null);
     setAnimKey((k) => k + 1);
     setRevealedSteps(isClickMode ? 1 : 99);
   }, [safeIdx, activeTheme.id, activeTransition, activeAnimation, plan.style.animation_trigger, isClickMode]);
@@ -558,6 +698,8 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
   const replayAnimations = () => {
     setEditMode(false);
     setSelectedElId(null);
+    setSelectedBlock(null);
+    setSnapGuides(null);
     setAnimKey((k) => k + 1);
     setRevealedSteps(
       activeAnimation !== 'none' &&
@@ -568,7 +710,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
     );
   };
 
-  // Global keyboard shortcuts (Arrows, Undo/Redo, Delete overlay, ESC)
+  // Global keyboard shortcuts (Arrows nudge selected component OR switch slides, Undo/Redo, Delete, ESC)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -591,15 +733,60 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
 
       if (inInput) return;
 
-      if (e.key === 'Delete' && selectedElId && editMode) {
+      // Keyboard arrow nudging when an overlay element or built-in block is selected in Edit Mode
+      const isArrow =
+        e.key === 'ArrowRight' ||
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown';
+
+      if (editMode && !isFullscreen && isArrow && (selectedElId || selectedBlock)) {
+        const step = e.shiftKey ? 2 : e.altKey ? 0.2 : 0.5;
+        const dX = e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0;
+        const dY = e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0;
         e.preventDefault();
-        deleteOverlayElement(selectedElId);
-        return;
+
+        if (selectedElId) {
+          const el = (currentOverride.elements || []).find((it) => it.id === selectedElId);
+          if (el && !el.locked) {
+            updateOverlayElement(el.id, {
+              x: Math.round(Math.max(0, Math.min(100 - el.w, el.x + dX)) * 10) / 10,
+              y: Math.round(Math.max(0, Math.min(100 - el.h, el.y + dY)) * 10) / 10,
+            });
+          }
+          return;
+        }
+
+        if (selectedBlock) {
+          const cur = currentOverride.block_offsets?.[selectedBlock.key] || { dx: 0, dy: 0 };
+          if (!cur.locked) {
+            patchSlideBlockOffset(currentSlide.id, selectedBlock.key, {
+              dx: Math.round(Math.max(-92, Math.min(92, (cur.dx || 0) + dX)) * 10) / 10,
+              dy: Math.round(Math.max(-92, Math.min(92, (cur.dy || 0) + dY)) * 10) / 10,
+            });
+          }
+          return;
+        }
+      }
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && editMode && !isFullscreen) {
+        if (selectedElId) {
+          e.preventDefault();
+          deleteOverlayElement(selectedElId);
+          return;
+        }
+        if (selectedBlock) {
+          e.preventDefault();
+          hideSlideBlock(currentSlide.id, selectedBlock.key);
+          setSelectedBlock(null);
+          return;
+        }
       }
 
       if (e.key === 'Escape') {
         if (isFullscreen) setIsFullscreen(false);
         else if (selectedElId) setSelectedElId(null);
+        else if (selectedBlock) setSelectedBlock(null);
       } else if (
         e.key === 'ArrowRight' ||
         e.key === 'ArrowDown' ||
@@ -753,15 +940,33 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
     });
   };
 
-  const setSlideBlockOffset = (
-    slideId: string,
-    blockKey: string,
-    offset: { dx: number; dy: number }
-  ) => {
+  const setSlideBlockOffset = (slideId: string, blockKey: string, offset: BlockOffset) => {
     const prev = plan.slide_overrides?.[slideId] || {};
     updateSlideOverride(slideId, {
       block_offsets: { ...(prev.block_offsets || {}), [blockKey]: offset },
     });
+  };
+
+  const patchSlideBlockOffset = (
+    slideId: string,
+    blockKey: string,
+    patch: Partial<BlockOffset>
+  ) => {
+    const prev = plan.slide_overrides?.[slideId] || {};
+    const cur = prev.block_offsets?.[blockKey] || { dx: 0, dy: 0 };
+    updateSlideOverride(slideId, {
+      block_offsets: {
+        ...(prev.block_offsets || {}),
+        [blockKey]: { ...cur, ...patch },
+      },
+    });
+  };
+
+  const resetSingleBlockOffset = (slideId: string, blockKey: string) => {
+    const prev = plan.slide_overrides?.[slideId] || {};
+    const nextMap = { ...(prev.block_offsets || {}) };
+    delete nextMap[blockKey];
+    updateSlideOverride(slideId, { block_offsets: nextMap });
   };
 
   const deleteSubItem = (chIdx: number, secIdx: number, globalItemIdx: number) => {
@@ -908,6 +1113,29 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
         bold: true,
         align: 'left',
       },
+      line: {
+        x: 30,
+        y: 50,
+        w: 40,
+        h: 1.5,
+        text: '',
+        fill_color: activeTheme.accent,
+        border_color: activeTheme.accent,
+        border_width: 2.5,
+      },
+      badge: {
+        x: 68,
+        y: 12,
+        w: 20,
+        h: 7,
+        text: '★ NỔI BẬT',
+        fill_color: activeTheme.accent,
+        border_color: 'none',
+        text_color: isLightHex(activeTheme.accent) ? '#0F172A' : '#FFFFFF',
+        font_size: 13,
+        bold: true,
+        align: 'center',
+      },
     };
     const newEl: OverlayElement = {
       id,
@@ -920,6 +1148,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
     };
     const prevEls = currentOverride.elements || [];
     updateSlideOverride(currentSlide.id, { elements: [...prevEls, newEl] });
+    setSelectedBlock(null);
     setSelectedElId(id);
   };
 
@@ -1021,9 +1250,15 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
         { label: '2.', title: 'Ý chính thứ hai', details: ['Chi tiết minh họa 1', 'Chi tiết minh họa 2'], highlight: null },
       ],
     };
+    const oldLen = ch.sections.length;
     ch.sections.splice(insertPos, 0, newSec);
     nextChapters[targetChIdx] = ch;
-    onPlanChange({ ...plan, chapters: nextChapters });
+    const nextOverrides = remapOverridesOnSectionChange(
+      plan.slide_overrides,
+      targetChIdx,
+      buildInsertIndexMap(oldLen, insertPos, 1)
+    );
+    onPlanChange({ ...plan, chapters: nextChapters, slide_overrides: nextOverrides });
     setCurrentIdx(Math.min(slides.length, safeIdx + 1));
   };
 
@@ -1045,11 +1280,18 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
         },
       ],
     }));
-    mutateChapter(slide.chIdx, (c) => {
-      const secs = [...c.sections];
-      secs.splice(slide.secIdx, 1, ...splitSections);
-      return { ...c, sections: secs };
-    });
+    const delta = splitSections.length - 1;
+    const map = new Map<number, number>();
+    for (let i = 0; i < ch.sections.length; i++) {
+      if (i <= slide.secIdx) map.set(i, i);
+      else map.set(i, i + delta);
+    }
+    const nextChapters = [...plan.chapters];
+    const secs = [...ch.sections];
+    secs.splice(slide.secIdx, 1, ...splitSections);
+    nextChapters[slide.chIdx] = { ...ch, sections: secs };
+    const nextOverrides = remapOverridesOnSectionChange(plan.slide_overrides, slide.chIdx, map);
+    onPlanChange({ ...plan, chapters: nextChapters, slide_overrides: nextOverrides });
   };
 
   const duplicateSlide = (slide: SlideModel) => {
@@ -1058,11 +1300,21 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
     const orig = ch.sections[slide.secIdx];
     const cloned: SectionItem = JSON.parse(JSON.stringify(orig));
     cloned.header = `${orig.header} (Bản sao)`;
-    mutateChapter(slide.chIdx, (c) => {
-      const secs = [...c.sections];
-      secs.splice(slide.secIdx + 1, 0, cloned);
-      return { ...c, sections: secs };
-    });
+    const insertAt = slide.secIdx + 1;
+    const nextOverrides = remapOverridesOnSectionChange(
+      plan.slide_overrides,
+      slide.chIdx,
+      buildInsertIndexMap(ch.sections.length, insertAt, 1)
+    );
+    const srcOv = plan.slide_overrides?.[slide.id];
+    if (srcOv) {
+      nextOverrides[`sec-${slide.chIdx}-${insertAt}-0`] = JSON.parse(JSON.stringify(srcOv));
+    }
+    const nextChapters = [...plan.chapters];
+    const secs = [...ch.sections];
+    secs.splice(insertAt, 0, cloned);
+    nextChapters[slide.chIdx] = { ...ch, sections: secs };
+    onPlanChange({ ...plan, chapters: nextChapters, slide_overrides: nextOverrides });
     setCurrentIdx(safeIdx + 1);
   };
 
@@ -1074,15 +1326,28 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
       updateGlobalStyle({ include_closing: false });
       setCurrentIdx(Math.max(0, safeIdx - 1));
     } else if (slide.kind === 'content') {
-      mutateChapter(slide.chIdx, (c) => ({
-        ...c,
-        sections: c.sections.filter((_, i) => i !== slide.secIdx),
-      }));
+      const ch = plan.chapters[slide.chIdx];
+      const nextOverrides = remapOverridesOnSectionChange(
+        plan.slide_overrides,
+        slide.chIdx,
+        buildDeleteIndexMap(ch.sections.length, slide.secIdx)
+      );
+      const nextChapters = [...plan.chapters];
+      nextChapters[slide.chIdx] = {
+        ...ch,
+        sections: ch.sections.filter((_, i) => i !== slide.secIdx),
+      };
+      onPlanChange({ ...plan, chapters: nextChapters, slide_overrides: nextOverrides });
       setCurrentIdx(Math.max(0, safeIdx - 1));
     } else if (slide.kind === 'divider') {
+      const nextOverrides = remapOverridesOnChapterChange(
+        plan.slide_overrides,
+        buildDeleteIndexMap(plan.chapters.length, slide.chIdx)
+      );
       onPlanChange({
         ...plan,
         chapters: plan.chapters.filter((_, i) => i !== slide.chIdx),
+        slide_overrides: nextOverrides,
       });
       setCurrentIdx(Math.max(0, safeIdx - 1));
     }
@@ -1093,20 +1358,29 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
       const ch = plan.chapters[slide.chIdx];
       const target = slide.secIdx + dir;
       if (target < 0 || target >= ch.sections.length) return;
-      mutateChapter(slide.chIdx, (c) => {
-        const secs = [...c.sections];
-        const [moved] = secs.splice(slide.secIdx, 1);
-        secs.splice(target, 0, moved);
-        return { ...c, sections: secs };
-      });
+      const nextOverrides = remapOverridesOnSectionChange(
+        plan.slide_overrides,
+        slide.chIdx,
+        buildSwapIndexMap(ch.sections.length, slide.secIdx, target)
+      );
+      const nextChapters = [...plan.chapters];
+      const secs = [...ch.sections];
+      const [moved] = secs.splice(slide.secIdx, 1);
+      secs.splice(target, 0, moved);
+      nextChapters[slide.chIdx] = { ...ch, sections: secs };
+      onPlanChange({ ...plan, chapters: nextChapters, slide_overrides: nextOverrides });
       setCurrentIdx(Math.max(0, Math.min(slides.length - 1, safeIdx + dir)));
     } else if (slide.kind === 'divider') {
       const target = slide.chIdx + dir;
       if (target < 0 || target >= plan.chapters.length) return;
+      const nextOverrides = remapOverridesOnChapterChange(
+        plan.slide_overrides,
+        buildSwapIndexMap(plan.chapters.length, slide.chIdx, target)
+      );
       const chs = [...plan.chapters];
       const [moved] = chs.splice(slide.chIdx, 1);
       chs.splice(target, 0, moved);
-      onPlanChange({ ...plan, chapters: chs });
+      onPlanChange({ ...plan, chapters: chs, slide_overrides: nextOverrides });
     }
   };
 
@@ -1203,15 +1477,163 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
     };
 
     const textColorOverride = ov.text_color || undefined;
+    const titleColorOverride = ov.title_color || textColorOverride;
     const progressPct = Math.round((slideNumber / Math.max(1, slides.length)) * 100);
     const editable = isEditCanvas && editMode;
     const hiddenSet = new Set(ov.hidden_blocks || []);
     const isHidden = (key: string) => hiddenSet.has(key);
     const customTexts = ov.custom_texts || {};
     const blockOffsets = ov.block_offsets || {};
-    const blockDragProps = (key: string) => ({
+    const blkOffset = (key: string): BlockOffset | undefined => blockOffsets[key];
+    const blkBg = (key: string, fallback: string): string => blkOffset(key)?.bg_color || fallback;
+    const blkBorder = (key: string, fallback: string): string =>
+      blkOffset(key)?.border_color || fallback;
+    const blkAccent = (key: string, fallback: string): string =>
+      blkOffset(key)?.accent_color || fallback;
+    const blkText = (key: string, fallback: string): string =>
+      blkOffset(key)?.text_color || textColorOverride || fallback;
+    const ptBlk = (sizePt: number, key: string): string =>
+      pt(sizePt * (blkOffset(key)?.font_scale || 1));
+
+    // Unified Modern Design System helpers (1:1 synced with backend PPTX engine — ZERO curved border-top horns!)
+    const ds: DesignStyle = activeDesignStyle;
+    const isMinimal = ds === 'editorial_minimal';
+    const isSwiss = ds === 'bold_swiss';
+    const isBento = ds === 'modern_bento';
+
+    const getCardStyle = (
+      cardBg: string,
+      cardBorder: string,
+      hasCustomBg = false
+    ): { radiusClass: string; surfaceStyle: React.CSSProperties } => {
+      if (isMinimal) {
+        return {
+          radiusClass: 'rounded-none',
+          surfaceStyle: {
+            backgroundColor: hasCustomBg ? cardBg : 'transparent',
+            borderWidth: hasCustomBg ? '1px' : '0px',
+            borderStyle: 'solid',
+            borderColor: cardBorder,
+            boxShadow: 'none',
+          },
+        };
+      }
+      if (isSwiss) {
+        return {
+          radiusClass: 'rounded-lg',
+          surfaceStyle: {
+            backgroundColor: cardBg,
+            borderWidth: '1.5px',
+            borderStyle: 'solid',
+            borderColor: cardBorder,
+            boxShadow: theme.is_dark
+              ? '0 8px 20px -10px rgba(0,0,0,0.45)'
+              : '0 6px 18px -10px rgba(15,23,42,0.14)',
+          },
+        };
+      }
+      if (isBento) {
+        return {
+          radiusClass: 'rounded-2xl',
+          surfaceStyle: {
+            backgroundColor: cardBg,
+            borderWidth: '1px',
+            borderStyle: 'solid',
+            borderColor: cardBorder,
+            boxShadow: theme.is_dark
+              ? '0 12px 28px -12px rgba(0,0,0,0.52)'
+              : '0 10px 26px -12px rgba(15,23,42,0.14), 0 2px 6px -2px rgba(15,23,42,0.05)',
+          },
+        };
+      }
+      return {
+        radiusClass: 'rounded-2xl',
+        surfaceStyle: {
+          backgroundColor: cardBg,
+          borderWidth: '1px',
+          borderStyle: 'solid',
+          borderColor: cardBorder,
+          boxShadow: '0 2px 8px -4px rgba(15,23,42,0.08)',
+        },
+      };
+    };
+
+    const renderTopAccent = (acc: string) => {
+      if (isBento) {
+        return (
+          <div
+            className="pointer-events-none absolute rounded-full"
+            style={{
+              top: ptFixed(10),
+              left: ptFixed(18),
+              width: ptFixed(38),
+              height: ptFixed(4.5),
+              backgroundColor: acc,
+            }}
+          />
+        );
+      }
+      if (isMinimal) {
+        return (
+          <div
+            className="pointer-events-none absolute top-0 left-0 right-0"
+            style={{ height: ptFixed(3), backgroundColor: acc }}
+          />
+        );
+      }
+      if (isSwiss) {
+        return (
+          <div
+            className="pointer-events-none absolute top-0 left-0 right-0 rounded-t-[6px]"
+            style={{ height: ptFixed(7), backgroundColor: acc }}
+          />
+        );
+      }
+      // classic_card: crisp inset accent stripe (zero corner curvature horns!)
+      return (
+        <div
+          className="pointer-events-none absolute rounded-b-full"
+          style={{
+            top: 0,
+            left: ptFixed(16),
+            right: ptFixed(16),
+            height: ptFixed(4.5),
+            backgroundColor: acc,
+          }}
+        />
+      );
+    };
+
+    const renderWatermark = (label: string, acc: string, sizePt = 36) => {
+      if (!isBento) return null;
+      return (
+        <div
+          className="pointer-events-none select-none absolute font-black leading-none tracking-tighter"
+          style={{
+            top: ptFixed(7),
+            right: ptFixed(14),
+            fontSize: ptFixed(sizePt),
+            color: acc,
+            opacity: theme.is_dark ? 0.12 : 0.075,
+          }}
+        >
+          {label}
+        </div>
+      );
+    };
+
+    const blockDragProps = (key: string, label?: string, supportsCardStyle = false) => ({
+      blockKey: key,
+      blockLabel: label,
+      selected: editable && selectedBlock?.key === key,
+      onSelect: () => {
+        setSelectedElId(null);
+        setSelectedBlock({ key, label: label || key, supportsCardStyle });
+      },
       offset: blockOffsets[key],
-      onMoveOffset: (next: { dx: number; dy: number }) => setSlideBlockOffset(slide.id, key, next),
+      onMoveOffset: (next: BlockOffset) => setSlideBlockOffset(slide.id, key, next),
+      onResetOffset: () => resetSingleBlockOffset(slide.id, key),
+      onSnapGuidesChange: setSnapGuides,
     });
 
     return (
@@ -1221,6 +1643,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
         onClick={() => {
           if (editable) {
             setSelectedElId(null);
+            setSelectedBlock(null);
           } else {
             goNext();
           }
@@ -1243,7 +1666,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                   inline
                   deleteTitle="Xóa nhãn môn học"
                   onDelete={() => hideSlideBlock(slide.id, 'cover_badge')}
-                  {...blockDragProps('cover_badge')}
+                  {...blockDragProps('cover_badge', 'Nhãn môn học')}
                 >
                   <span
                     className="inline-block rounded-full font-extrabold uppercase tracking-wider shadow-xs"
@@ -1270,14 +1693,14 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                   editable={editable}
                   deleteTitle="Xóa tiêu đề chính"
                   onDelete={() => hideSlideBlock(slide.id, 'cover_title')}
-                  {...blockDragProps('cover_title')}
+                  {...blockDragProps('cover_title', 'Tiêu đề chính')}
                 >
                   <h1
                     {...animClass(1)}
                     className="font-extrabold leading-tight tracking-tight"
                     style={{
-                      color: textColorOverride || coverTextColor,
-                      fontSize: pt(slide.title.length <= 34 ? 46 : 38),
+                      color: blkOffset('cover_title')?.text_color || titleColorOverride || coverTextColor,
+                      fontSize: ptBlk(slide.title.length <= 34 ? 46 : 38, 'cover_title'),
                     }}
                   >
                     <InlineEditableText
@@ -1296,7 +1719,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                   inline
                   deleteTitle="Xóa thanh gạch ngang"
                   onDelete={() => hideSlideBlock(slide.id, 'cover_divider')}
-                  {...blockDragProps('cover_divider')}
+                  {...blockDragProps('cover_divider', 'Thanh gạch ngang')}
                   className="self-start"
                   style={{ padding: `${ptFixed(4)} 0` }}
                 >
@@ -1316,7 +1739,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                     onPlanChange({ ...plan, subtitle: null });
                     hideSlideBlock(slide.id, 'cover_subtitle');
                   }}
-                  {...blockDragProps('cover_subtitle')}
+                  {...blockDragProps('cover_subtitle', 'Phụ đề bài giảng')}
                 >
                   <p
                     {...animClass(2)}
@@ -1342,7 +1765,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                   className="self-start"
                   deleteTitle="Xóa dòng người trình bày"
                   onDelete={() => hideSlideBlock(slide.id, 'cover_teacher')}
-                  {...blockDragProps('cover_teacher')}
+                  {...blockDragProps('cover_teacher', 'Người trình bày')}
                 >
                   <div
                     className="font-bold"
@@ -1366,7 +1789,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                   className="self-start"
                   deleteTitle="Xóa dòng thống kê chương"
                   onDelete={() => hideSlideBlock(slide.id, 'cover_stats')}
-                  {...blockDragProps('cover_stats')}
+                  {...blockDragProps('cover_stats', 'Thống kê tổng quan')}
                 >
                   <div style={{ color: coverMutedColor, fontSize: pt(15.5) }}>
                     <InlineEditableText
@@ -1438,7 +1861,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                     inline
                     deleteTitle="Xóa nhãn Tổng quan"
                     onDelete={() => hideSlideBlock(slide.id, 'toc_badge')}
-                    {...blockDragProps('toc_badge')}
+                    {...blockDragProps('toc_badge', 'Nhãn Tổng quan')}
                   >
                     <span
                       className="inline-block rounded-full font-extrabold uppercase tracking-wider"
@@ -1462,19 +1885,24 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                     editable={editable}
                     deleteTitle="Xóa tiêu đề Mục lục"
                     onDelete={() => hideSlideBlock(slide.id, 'toc_title')}
-                    {...blockDragProps('toc_title')}
+                    {...blockDragProps('toc_title', 'Tiêu đề Mục lục')}
                   >
                     <h2
                       className="font-extrabold leading-tight"
                       style={{
-                        color: textColorOverride || contentHeadingColor,
-                        fontSize: pt(27),
+                        color: blkOffset('toc_title')?.text_color || titleColorOverride || contentHeadingColor,
+                        fontSize: ptBlk(27, 'toc_title'),
                         marginTop: ptFixed(5),
                       }}
                     >
                       <InlineEditableText
                         editable={editable}
-                        value={customTexts.toc_title ?? 'Mục Lục Nội Dung Bài Giảng'}
+                        value={
+                          customTexts.toc_title ??
+                          (slide.tocPageCount > 1
+                            ? `Mục Lục Nội Dung Bài Giảng (${slide.tocPageIdx + 1}/${slide.tocPageCount})`
+                            : 'Mục Lục Nội Dung Bài Giảng')
+                        }
                         onChange={(v) => setSlideCustomText(slide.id, 'toc_title', v)}
                       />
                     </h2>
@@ -1496,40 +1924,55 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                   >
                     {rowChapters.map((ch, cIdx) => {
                       const idx = rIdx * cols + cIdx;
+                      const bKey = `toc_card_${idx}`;
+                      if (isHidden(bKey)) return <div key={idx} />;
                       const a = animClass(idx + 1);
-                      const acc = [theme.primary, theme.secondary, theme.accent][idx % 3];
+                      const acc = blkAccent(
+                        bKey,
+                        [theme.primary, theme.secondary, theme.accent][ch.origChIdx % 3]
+                      );
+                      const cardBg = blkBg(bKey, theme.card_bg);
+                      const cardBorder = blkBorder(bKey, theme.card_border);
+                      const surf = getCardStyle(cardBg, cardBorder, Boolean(blkOffset(bKey)?.bg_color));
+                      const maxTocSecs = isSingleRow ? 9 : 6;
                       return (
-                        <div
+                        <EditableSlideBlock
                           key={idx}
-                          className={`rounded-2xl border overflow-hidden shadow-xs ${a.className}`}
+                          editable={editable}
+                          deleteTitle="Ẩn thẻ mục lục này"
+                          onDelete={() => hideSlideBlock(slide.id, bKey)}
+                          {...blockDragProps(bKey, `Mục lục • ${ch.label}`, true)}
+                          className={`${surf.radiusClass} ${editable ? '' : 'overflow-hidden'} ${a.className}`}
                           style={{
                             ...a.style,
+                            ...surf.surfaceStyle,
                             gridRow: '1 / span 2',
                             display: 'grid',
                             gridTemplateRows: 'subgrid',
-                            backgroundColor: theme.card_bg,
-                            borderColor: theme.card_border,
-                            borderTopWidth: ptFixed(5),
-                            borderTopColor: acc,
-                            padding: `${ptFixed(isSingleRow ? 16 : 14)} ${ptFixed(isSingleRow ? 20 : 18)}`,
+                            padding: isMinimal
+                              ? `${ptFixed(16)} ${ptFixed(6)} ${ptFixed(8)} ${ptFixed(2)}`
+                              : `${ptFixed(isSingleRow ? 22 : 18)} ${ptFixed(isSingleRow ? 20 : 18)} ${ptFixed(isSingleRow ? 16 : 14)}`,
                           }}
                         >
+                          {renderTopAccent(acc)}
+                          {renderWatermark(String(ch.origChIdx + 1).padStart(2, '0'), acc, 34)}
                           <div
                             className="flex flex-col border-b"
                             style={{
                               gap: ptFixed(7),
                               paddingBottom: ptFixed(10),
                               marginBottom: ptFixed(12),
-                              borderColor: theme.card_border,
+                              borderColor: cardBorder,
                             }}
                           >
                             <div>
                               <span
-                                className="inline-block rounded-lg font-extrabold uppercase text-white tracking-wide"
+                                className={`inline-block ${isSwiss ? 'rounded' : 'rounded-lg'} font-extrabold uppercase tracking-wide`}
                                 style={{
-                                  backgroundColor: acc,
+                                  backgroundColor: isMinimal ? 'transparent' : acc,
+                                  color: isMinimal ? acc : isLightHex(acc) ? '#0F172A' : '#FFFFFF',
                                   fontSize: ptFixed(isSingleRow ? 12 : 11),
-                                  padding: `${ptFixed(3.5)} ${ptFixed(12)}`,
+                                  padding: isMinimal ? '0' : `${ptFixed(3.5)} ${ptFixed(12)}`,
                                 }}
                               >
                                 {ch.label}
@@ -1538,29 +1981,37 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                             <h3
                               className="font-extrabold leading-snug"
                               style={{
-                                color: textColorOverride || theme.text_primary,
-                                fontSize: pt(titlePt),
+                                color: blkText(bKey, theme.text_primary),
+                                fontSize: ptBlk(titlePt, bKey),
                               }}
                             >
                               <InlineEditableText
                                 editable={editable}
                                 value={ch.title}
-                                onChange={(v) => mutateChapter(idx, (c) => ({ ...c, title: v }))}
+                                onChange={(v) =>
+                                  mutateChapter(ch.origChIdx, (c) => ({ ...c, title: v }))
+                                }
                               />
                             </h3>
                           </div>
 
                           <div
                             className="flex flex-col overflow-hidden min-h-0"
-                            style={{ gap: ptFixed(isVeryDenseToc ? 4 : isDenseToc ? 6 : isSingleRow ? 10 : 6) }}
+                            style={{
+                              gap: ptFixed(
+                                isVeryDenseToc ? 4 : isDenseToc ? 6 : isSingleRow ? 10 : 6
+                              ),
+                            }}
                           >
-                            {ch.sections.slice(0, isSingleRow ? 9 : 6).map((sec, sIdx) => (
+                            {ch.sections.slice(0, maxTocSecs).map((sec, sIdx) => (
                               <div
                                 key={sIdx}
                                 className="flex items-start leading-snug rounded-xl"
                                 style={{
                                   gap: ptFixed(8),
-                                  padding: `${ptFixed(isVeryDenseToc ? 3 : isDenseToc ? 4.5 : isSingleRow ? 7 : 4)} ${ptFixed(10)}`,
+                                  padding: `${ptFixed(
+                                    isVeryDenseToc ? 3 : isDenseToc ? 4.5 : isSingleRow ? 7 : 4
+                                  )} ${ptFixed(10)}`,
                                   backgroundColor: theme.is_dark
                                     ? 'rgba(255,255,255,0.04)'
                                     : theme.content_bg,
@@ -1581,22 +2032,37 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                 <span
                                   className="font-semibold leading-snug"
                                   style={{
-                                    color: textColorOverride || theme.text_primary,
-                                    fontSize: pt(secPt),
+                                    color: blkText(bKey, theme.text_primary),
+                                    fontSize: ptBlk(secPt, bKey),
                                   }}
                                 >
                                   <InlineEditableText
                                     editable={editable}
                                     value={sec.title}
                                     onChange={(v) =>
-                                      mutateSection(idx, sIdx, (s) => ({ ...s, header: v }))
+                                      mutateSection(ch.origChIdx, sIdx, (s) => ({
+                                        ...s,
+                                        header: v,
+                                      }))
                                     }
                                   />
                                 </span>
                               </div>
                             ))}
+                            {ch.totalSectionsCount > maxTocSecs && (
+                              <div
+                                className="italic"
+                                style={{
+                                  color: theme.text_secondary,
+                                  fontSize: ptFixed(Math.max(10.5, secPt - 1.5)),
+                                  paddingLeft: ptFixed(8),
+                                }}
+                              >
+                                … và {ch.totalSectionsCount - maxTocSecs} mục khác
+                              </div>
+                            )}
                           </div>
-                        </div>
+                        </EditableSlideBlock>
                       );
                     })}
                   </div>
@@ -1619,7 +2085,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                   inline
                   deleteTitle="Xóa nhãn chương"
                   onDelete={() => hideSlideBlock(slide.id, 'div_badge')}
-                  {...blockDragProps('div_badge')}
+                  {...blockDragProps('div_badge', 'Nhãn Chương / Phần')}
                 >
                   <span
                     className="inline-block rounded-full font-extrabold uppercase tracking-wider"
@@ -1644,15 +2110,15 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                 editable={editable}
                 deleteTitle="Xóa tên chương"
                 onDelete={() => hideSlideBlock(slide.id, 'div_title')}
-                {...blockDragProps('div_title')}
+                {...blockDragProps('div_title', 'Tên Chương / Phần')}
                 style={{ maxWidth: '90%' }}
               >
                 <h2
                   {...animClass(1)}
                   className="font-extrabold leading-tight"
                   style={{
-                    color: textColorOverride || coverTextColor,
-                    fontSize: pt(slide.title.length < 38 ? 44 : 36),
+                    color: blkOffset('div_title')?.text_color || titleColorOverride || coverTextColor,
+                    fontSize: ptBlk(slide.title.length < 38 ? 44 : 36, 'div_title'),
                   }}
                 >
                   <InlineEditableText
@@ -1669,7 +2135,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                 editable={editable}
                 deleteTitle="Xóa mô tả chương"
                 onDelete={() => hideSlideBlock(slide.id, 'div_overview')}
-                {...blockDragProps('div_overview')}
+                {...blockDragProps('div_overview', 'Mô tả Chương')}
                 style={{ maxWidth: '86%' }}
               >
                 <p
@@ -1695,20 +2161,21 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                 editable={editable}
                 deleteTitle="Xóa danh sách mục con"
                 onDelete={() => hideSlideBlock(slide.id, 'div_sections')}
-                {...blockDragProps('div_sections')}
+                {...blockDragProps('div_sections', 'Danh sách mục con')}
                 style={{ marginTop: ptFixed(10) }}
               >
                 <div
                   {...animClass(3)}
-                  style={{ display: 'flex', flexDirection: 'column', gap: ptFixed(10) }}
+                  className={slide.sections.length > 5 ? 'grid grid-cols-2' : 'flex flex-col'}
+                  style={{ gap: ptFixed(slide.sections.length > 5 ? 8 : 10), columnGap: ptFixed(28) }}
                 >
                   {slide.sections.map((s, i) => (
                     <div
                       key={i}
                       className="font-bold flex items-center"
                       style={{
-                        color: textColorOverride || coverTextColor,
-                        fontSize: pt(18),
+                        color: blkText('div_sections', coverTextColor),
+                        fontSize: ptBlk(slide.sections.length > 5 ? 15.5 : 18, 'div_sections'),
                         gap: ptFixed(10),
                       }}
                     >
@@ -1716,6 +2183,14 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                       <span>{s}</span>
                     </div>
                   ))}
+                  {slide.extraSectionsCount > 0 && (
+                    <div
+                      className="italic"
+                      style={{ color: coverMutedColor, fontSize: ptFixed(13.5) }}
+                    >
+                      … và {slide.extraSectionsCount} mục khác
+                    </div>
+                  )}
                 </div>
               </EditableSlideBlock>
             )}
@@ -1737,7 +2212,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                     inline
                     deleteTitle="Xóa nhãn chương"
                     onDelete={() => hideSlideBlock(slide.id, 'sec_badge')}
-                    {...blockDragProps('sec_badge')}
+                    {...blockDragProps('sec_badge', 'Nhãn Chương (Breadcrumb)')}
                   >
                     <span
                       className="inline-block rounded-full font-extrabold uppercase tracking-wider"
@@ -1769,7 +2244,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                         is_data_placeholder: false,
                       }))
                     }
-                    {...blockDragProps('sec_placeholder_badge')}
+                    {...blockDragProps('sec_placeholder_badge', 'Nhãn Slide mẫu')}
                   >
                     <span
                       className="inline-block rounded-full font-extrabold uppercase tracking-wider"
@@ -1790,13 +2265,13 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                   editable={editable}
                   deleteTitle="Xóa tiêu đề mục"
                   onDelete={() => hideSlideBlock(slide.id, 'sec_title')}
-                  {...blockDragProps('sec_title')}
+                  {...blockDragProps('sec_title', 'Tiêu đề Slide')}
                 >
                   <h2
                     className="font-extrabold leading-tight"
                     style={{
-                      color: textColorOverride || contentHeadingColor,
-                      fontSize: pt(slide.title.length < 46 ? 28 : 24),
+                      color: blkOffset('sec_title')?.text_color || titleColorOverride || contentHeadingColor,
+                      fontSize: ptBlk(slide.title.length < 46 ? 28 : 24, 'sec_title'),
                       marginTop: ptFixed(6),
                     }}
                   >
@@ -1817,13 +2292,13 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                     mutateSection(slide.chIdx, slide.secIdx, (s) => ({ ...s, summary: null }));
                     hideSlideBlock(slide.id, 'sec_summary');
                   }}
-                  {...blockDragProps('sec_summary')}
+                  {...blockDragProps('sec_summary', 'Câu dẫn nhập')}
                 >
                   <p
                     className="italic leading-snug"
                     style={{
-                      color: textColorOverride || contentSubColor,
-                      fontSize: pt(15),
+                      color: blkText('sec_summary', contentSubColor),
+                      fontSize: ptBlk(15, 'sec_summary'),
                       marginTop: ptFixed(4),
                     }}
                   >
@@ -1840,16 +2315,19 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
               )}
             </div>
 
-            {/* Body Layouts */}
-            <div className="flex-1 min-h-0 overflow-hidden">
+            {/* Body Layouts (overflow-visible in Edit Mode so dragged/resized blocks never clip!) */}
+            <div className={`flex-1 min-h-0 ${editable ? 'overflow-visible' : 'overflow-hidden'}`}>
               {/* STATS KPI LAYOUT */}
               {slide.layout === 'stats_kpi' && slide.kpiMetrics && slide.kpiMetrics.length > 0 && (() => {
                 const metrics = slide.kpiMetrics.slice(0, 4);
+                const kpiBaseOffset = slide.kpiOffset || 0;
                 const cols = metrics.length;
                 const labelPt = cols <= 3 ? 17.5 : 15.5;
                 const descPt = cols <= 3 ? 15 : 14;
                 const accentCycle = [theme.primary, theme.secondary, theme.accent, theme.primary];
-                const showRs = Boolean(slide.isDataPlaceholder && slide.researchSuggestion);
+                const showRs = Boolean(
+                  slide.isDataPlaceholder && slide.researchSuggestion && !isHidden('rs_bar')
+                );
 
                 return (
                   <div className="flex flex-col h-full" style={{ gap: ptFixed(12) }}>
@@ -1863,43 +2341,51 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                       }}
                     >
                       {metrics.map((m, mIdx) => {
+                        const bKey = `kpi_${mIdx}`;
+                        if (isHidden(bKey)) return <div key={mIdx} />;
+                        const realKpiIdx = kpiBaseOffset + mIdx;
                         const a = animClass(mIdx + 1);
-                        const acc = slide.isDataPlaceholder
-                          ? '#F59E0B'
-                          : accentCycle[mIdx % accentCycle.length];
+                        const acc = blkAccent(
+                          bKey,
+                          slide.isDataPlaceholder
+                            ? '#F59E0B'
+                            : accentCycle[mIdx % accentCycle.length]
+                        );
+                        const cardBg = blkBg(bKey, theme.card_bg);
+                        const cardBorder = blkBorder(
+                          bKey,
+                          slide.isDataPlaceholder ? '#F59E0B' : theme.card_border
+                        );
                         const valStr = (m.value || '--').trim();
-                        let valPt = valStr.length <= 6 ? 40 : valStr.length <= 10 ? 32 : 25;
-                        if (cols === 4) valPt = Math.max(23, valPt - 5);
+                        let valPt = valStr.length <= 6 ? 42 : valStr.length <= 10 ? 33 : 26;
+                        if (cols === 4) valPt = Math.max(24, valPt - 5);
+                        const surf = getCardStyle(cardBg, cardBorder, Boolean(blkOffset(bKey)?.bg_color));
 
                         return (
-                          <div
+                          <EditableSlideBlock
                             key={mIdx}
-                            className={`relative group/kpi rounded-2xl border overflow-hidden ${a.className}`}
+                            editable={editable}
+                            deleteTitle={metrics.length > 1 ? 'Xóa thẻ KPI này' : 'Ẩn thẻ KPI này'}
+                            onDelete={() =>
+                              metrics.length > 1
+                                ? deleteKpiMetric(slide.chIdx, slide.secIdx, realKpiIdx)
+                                : hideSlideBlock(slide.id, bKey)
+                            }
+                            {...blockDragProps(bKey, `KPI ${mIdx + 1} • ${m.value}`, true)}
+                            className={`${surf.radiusClass} ${editable ? '' : 'overflow-hidden'} ${a.className}`}
                             style={{
                               ...a.style,
+                              ...surf.surfaceStyle,
                               gridRow: '1 / span 3',
                               display: 'grid',
                               gridTemplateRows: 'subgrid',
-                              backgroundColor: theme.card_bg,
-                              borderColor: slide.isDataPlaceholder ? '#F59E0B' : theme.card_border,
-                              borderTopWidth: ptFixed(6),
-                              borderTopColor: acc,
-                              padding: `${ptFixed(16)} ${ptFixed(18)}`,
+                              padding: isMinimal
+                                ? `${ptFixed(18)} ${ptFixed(6)} ${ptFixed(8)} ${ptFixed(2)}`
+                                : `${ptFixed(22)} ${ptFixed(20)} ${ptFixed(18)}`,
                             }}
                           >
-                            {editable && metrics.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  deleteKpiMetric(slide.chIdx, slide.secIdx, mIdx);
-                                }}
-                                title="Xóa thẻ KPI này"
-                                className="opacity-0 group-hover/kpi:opacity-100 absolute top-2 right-2 z-20 w-5 h-5 rounded-full bg-red-500 hover:bg-red-600 text-white shadow flex items-center justify-center transition-opacity"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
-                            )}
+                            {renderTopAccent(acc)}
+                            {renderWatermark(String(mIdx + 1).padStart(2, '0'), acc, 34)}
                             {/* ZONE 1: Trend + Hero Value */}
                             <div
                               className="flex flex-col border-b"
@@ -1907,7 +2393,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                 gap: ptFixed(8),
                                 paddingBottom: ptFixed(12),
                                 marginBottom: ptFixed(12),
-                                borderColor: theme.card_border,
+                                borderColor: cardBorder,
                               }}
                             >
                               {(m.trend || editable) && (
@@ -1936,7 +2422,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                       onChange={(v) =>
                                         mutateSection(slide.chIdx, slide.secIdx, (s) => {
                                           const arr = [...(s.kpi_metrics || [])];
-                                          arr[mIdx] = { ...arr[mIdx], trend: v || null };
+                                          arr[realKpiIdx] = { ...arr[realKpiIdx], trend: v || null };
                                           return { ...s, kpi_metrics: arr };
                                         })
                                       }
@@ -1947,8 +2433,8 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                               <div
                                 className="font-extrabold leading-none tracking-tight"
                                 style={{
-                                  color: theme.is_dark ? theme.accent : acc,
-                                  fontSize: pt(valPt),
+                                  color: theme.is_dark && !blkOffset(bKey)?.accent_color ? theme.accent : acc,
+                                  fontSize: ptBlk(valPt, bKey),
                                 }}
                               >
                                 <InlineEditableText
@@ -1957,7 +2443,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                   onChange={(v) =>
                                     mutateSection(slide.chIdx, slide.secIdx, (s) => {
                                       const arr = [...(s.kpi_metrics || [])];
-                                      arr[mIdx] = { ...arr[mIdx], value: v };
+                                      arr[realKpiIdx] = { ...arr[realKpiIdx], value: v };
                                       return { ...s, kpi_metrics: arr };
                                     })
                                   }
@@ -1969,8 +2455,8 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                             <div
                               className="font-bold leading-snug"
                               style={{
-                                color: textColorOverride || theme.text_primary,
-                                fontSize: pt(labelPt),
+                                color: blkText(bKey, theme.text_primary),
+                                fontSize: ptBlk(labelPt, bKey),
                                 marginBottom: ptFixed(8),
                               }}
                             >
@@ -1980,7 +2466,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                 onChange={(v) =>
                                   mutateSection(slide.chIdx, slide.secIdx, (s) => {
                                     const arr = [...(s.kpi_metrics || [])];
-                                    arr[mIdx] = { ...arr[mIdx], label: v };
+                                    arr[realKpiIdx] = { ...arr[realKpiIdx], label: v };
                                     return { ...s, kpi_metrics: arr };
                                   })
                                 }
@@ -1991,8 +2477,8 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                             <div
                               className="leading-relaxed overflow-hidden"
                               style={{
-                                color: textColorOverride || theme.text_secondary,
-                                fontSize: pt(descPt),
+                                color: blkText(bKey, theme.text_secondary),
+                                fontSize: ptBlk(descPt, bKey),
                               }}
                             >
                               <InlineEditableText
@@ -2003,26 +2489,33 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                 onChange={(v) =>
                                   mutateSection(slide.chIdx, slide.secIdx, (s) => {
                                     const arr = [...(s.kpi_metrics || [])];
-                                    arr[mIdx] = { ...arr[mIdx], description: v || null };
+                                    arr[realKpiIdx] = {
+                                      ...arr[realKpiIdx],
+                                      description: v || null,
+                                    };
                                     return { ...s, kpi_metrics: arr };
                                   })
                                 }
                               />
                             </div>
-                          </div>
+                          </EditableSlideBlock>
                         );
                       })}
                     </div>
 
                     {showRs && slide.researchSuggestion && (
-                      <div
+                      <EditableSlideBlock
+                        editable={editable}
+                        deleteTitle="Ẩn thanh gợi ý số liệu"
+                        onDelete={() => hideSlideBlock(slide.id, 'rs_bar')}
+                        {...blockDragProps('rs_bar', 'Gợi ý số liệu', true)}
                         className="rounded-xl border flex items-center flex-shrink-0"
                         style={{
-                          backgroundColor: theme.is_dark ? '#451A03' : '#FFFBEB',
-                          borderColor: '#F59E0B',
+                          backgroundColor: blkBg('rs_bar', theme.is_dark ? '#451A03' : '#FFFBEB'),
+                          borderColor: blkBorder('rs_bar', '#F59E0B'),
                           padding: `${ptFixed(8)} ${ptFixed(16)}`,
-                          fontSize: ptFixed(11.8),
-                          color: theme.is_dark ? '#FEF3C7' : '#78350F',
+                          fontSize: ptBlk(11.8, 'rs_bar'),
+                          color: blkText('rs_bar', theme.is_dark ? '#FEF3C7' : '#78350F'),
                         }}
                       >
                         <span className="truncate">
@@ -2034,73 +2527,97 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                             ? ` • Nguồn: ${slide.researchSuggestion.suggested_sources.slice(0, 2).join(', ')}`
                             : ''}
                         </span>
-                      </div>
+                      </EditableSlideBlock>
                     )}
                   </div>
                 );
               })()}
 
-              {/* CHART LAYOUT (SVG Bar / Line / Pie + Key Insights) */}
+              {/* CHART LAYOUT (SVG Bar / Line / Pie + Key Insights — Both Draggable & Resizable!) */}
               {slide.layout === 'chart' && slide.chartData && (() => {
                 const cd = slide.chartData;
+                const showChart = !isHidden('chart_card');
                 const hasRight =
-                  slide.items.length > 0 ||
-                  Boolean(slide.isDataPlaceholder && slide.researchSuggestion);
-                const insItems = slide.items.slice(0, 3);
+                  !isHidden('chart_insights') &&
+                  (slide.items.length > 0 ||
+                    Boolean(slide.isDataPlaceholder && slide.researchSuggestion));
+                const insItems = slide.items.slice(0, 4);
                 const sizes = computeAdaptivePt(insItems, 16.5, 14.2, 200, 320, false);
 
                 return (
                   <div
                     className="grid h-full"
                     style={{
-                      gridTemplateColumns: hasRight ? '1.6fr 1fr' : '1fr',
+                      gridTemplateColumns: showChart && hasRight ? '1.6fr 1fr' : '1fr',
                       gap: ptFixed(18),
                     }}
                   >
                     {/* Left Chart Card */}
-                    <div
-                      className={`rounded-2xl border flex flex-col overflow-hidden ${animClass(1).className}`}
-                      style={{
-                        ...animClass(1).style,
-                        backgroundColor: theme.card_bg,
-                        borderColor: slide.isDataPlaceholder ? '#F59E0B' : theme.card_border,
-                        padding: `${ptFixed(14)} ${ptFixed(18)}`,
-                        gap: ptFixed(6),
-                      }}
-                    >
-                      {cd.title && (
-                        <div
-                          className="font-bold flex-shrink-0 truncate"
-                          style={{
-                            color: textColorOverride || theme.text_primary,
-                            fontSize: pt(14.5),
-                          }}
-                        >
-                          {cd.title}
-                          {cd.unit ? ` (${cd.unit})` : ''}
+                    {showChart && (
+                      <EditableSlideBlock
+                        editable={editable}
+                        deleteTitle="Ẩn khung biểu đồ"
+                        onDelete={() => hideSlideBlock(slide.id, 'chart_card')}
+                        {...blockDragProps('chart_card', 'Biểu đồ chính', true)}
+                        className={`rounded-2xl border flex flex-col ${editable ? '' : 'overflow-hidden'} ${animClass(1).className}`}
+                        style={{
+                          ...animClass(1).style,
+                          backgroundColor: blkBg('chart_card', theme.card_bg),
+                          borderColor: blkBorder(
+                            'chart_card',
+                            slide.isDataPlaceholder ? '#F59E0B' : theme.card_border
+                          ),
+                          padding: `${ptFixed(14)} ${ptFixed(18)}`,
+                          gap: ptFixed(6),
+                        }}
+                      >
+                        {cd.title && (
+                          <div
+                            className="font-bold flex-shrink-0 truncate"
+                            style={{
+                              color: blkText('chart_card', theme.text_primary),
+                              fontSize: ptBlk(14.5, 'chart_card'),
+                            }}
+                          >
+                            {cd.title}
+                            {cd.unit && !cd.title.toLowerCase().includes(`(${cd.unit.trim().toLowerCase()})`)
+                              ? ` (${cd.unit})`
+                              : ''}
+                          </div>
+                        )}
+                        <div className="flex-1 min-h-0">
+                          <SlideChartVisual
+                            chartData={cd}
+                            theme={{
+                              ...theme,
+                              primary: blkAccent('chart_card', theme.primary),
+                              card_bg: blkBg('chart_card', theme.card_bg),
+                            }}
+                          />
                         </div>
-                      )}
-                      <div className="flex-1 min-h-0">
-                        <SlideChartVisual chartData={cd} theme={theme} />
-                      </div>
-                      {cd.source_note && (
-                        <div
-                          className="italic flex-shrink-0 truncate"
-                          style={{ color: theme.text_secondary, fontSize: ptFixed(10.5) }}
-                        >
-                          {cd.source_note}
-                        </div>
-                      )}
-                    </div>
+                        {cd.source_note && (
+                          <div
+                            className="italic flex-shrink-0 truncate"
+                            style={{ color: theme.text_secondary, fontSize: ptFixed(10.5) }}
+                          >
+                            {cd.source_note}
+                          </div>
+                        )}
+                      </EditableSlideBlock>
+                    )}
 
                     {/* Right Key Insights + Research Hint */}
                     {hasRight && (
-                      <div
-                        className={`rounded-2xl border flex flex-col justify-between overflow-hidden ${animClass(2).className}`}
+                      <EditableSlideBlock
+                        editable={editable}
+                        deleteTitle="Ẩn khung phân tích & nhận định"
+                        onDelete={() => hideSlideBlock(slide.id, 'chart_insights')}
+                        {...blockDragProps('chart_insights', 'Phân tích & Nhận định', true)}
+                        className={`rounded-2xl border flex flex-col justify-between ${editable ? '' : 'overflow-hidden'} ${animClass(2).className}`}
                         style={{
                           ...animClass(2).style,
-                          backgroundColor: theme.card_bg,
-                          borderColor: theme.card_border,
+                          backgroundColor: blkBg('chart_insights', theme.card_bg),
+                          borderColor: blkBorder('chart_insights', theme.card_border),
                           padding: `${ptFixed(16)} ${ptFixed(18)}`,
                           gap: ptFixed(10),
                         }}
@@ -2110,8 +2627,12 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                             <span
                               className="inline-block rounded-full font-extrabold uppercase tracking-wider"
                               style={{
-                                backgroundColor: theme.badge_bg,
-                                color: theme.badge_text,
+                                backgroundColor: blkOffset('chart_insights')?.accent_color || theme.badge_bg,
+                                color: blkOffset('chart_insights')?.accent_color
+                                  ? isLightHex(blkOffset('chart_insights')?.accent_color)
+                                    ? '#0F172A'
+                                    : '#FFFFFF'
+                                  : theme.badge_text,
                                 fontSize: ptFixed(10.5),
                                 padding: `${ptFixed(3.5)} ${ptFixed(12)}`,
                               }}
@@ -2127,8 +2648,8 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                   <div
                                     className="font-bold leading-snug"
                                     style={{
-                                      color: textColorOverride || theme.text_primary,
-                                      fontSize: pt(Math.max(15, sizes.titlePt)),
+                                      color: blkText('chart_insights', theme.text_primary),
+                                      fontSize: ptBlk(Math.max(15, sizes.titlePt), 'chart_insights'),
                                     }}
                                   >
                                     <InlineEditableText
@@ -2142,17 +2663,19 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                       }
                                     />
                                   </div>
-                                  {item.details.slice(0, 3).map((d, di) => (
+                                  {item.details.map((d, di) => (
                                     <div
                                       key={di}
                                       className="flex items-start leading-snug"
                                       style={{
-                                        color: textColorOverride || theme.text_secondary,
-                                        fontSize: pt(Math.max(13.5, sizes.detailPt)),
+                                        color: blkText('chart_insights', theme.text_secondary),
+                                        fontSize: ptBlk(Math.max(13.5, sizes.detailPt), 'chart_insights'),
                                         gap: ptFixed(7),
                                       }}
                                     >
-                                      <span style={{ color: theme.secondary, fontWeight: 700 }}>•</span>
+                                      <span style={{ color: blkAccent('chart_insights', theme.secondary), fontWeight: 700 }}>
+                                        •
+                                      </span>
                                       <InlineEditableText
                                         editable={editable}
                                         multiline
@@ -2196,156 +2719,185 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                             </div>
                           </div>
                         )}
-                      </div>
+                      </EditableSlideBlock>
                     )}
                   </div>
                 );
               })()}
 
-              {/* TABLE LAYOUT (Structured Editable Research Table) */}
+              {/* TABLE LAYOUT (Structured Editable & Draggable Research Table) */}
               {slide.layout === 'table' && slide.tableData && (() => {
                 const td = slide.tableData;
-                const headers = td.headers.slice(0, 6);
-                const rows = td.rows.slice(0, 7);
+                const rowBaseOffset = slide.rowOffset || 0;
+                const headers = td.headers.slice(0, 8);
+                const rows = td.rows;
                 const nCols = headers.length;
-                const headerPt = nCols <= 4 ? 14.5 : 13;
-                const cellPt = rows.length <= 4 && nCols <= 4 ? 14 : 12.8;
+                const headerPt = nCols <= 4 ? 14.5 : nCols <= 6 ? 13 : 11.5;
+                const cellPt = rows.length <= 4 && nCols <= 4 ? 14 : nCols <= 6 ? 12.8 : 11.2;
                 const altBg = theme.is_dark ? '#1E293B' : theme.badge_bg;
-                const showRs = Boolean(slide.isDataPlaceholder && slide.researchSuggestion);
+                const tblHdrBg = blkAccent('table_card', theme.primary);
+                const tblBodyBg = blkBg('table_card', theme.card_bg);
+                const showRs = Boolean(
+                  slide.isDataPlaceholder && slide.researchSuggestion && !isHidden('rs_bar')
+                );
 
                 return (
-                  <div className="flex flex-col h-full justify-between overflow-hidden" style={{ gap: ptFixed(10) }}>
-                    <div
-                      className={`rounded-2xl border overflow-hidden flex-1 min-h-0 flex flex-col ${animClass(1).className}`}
-                      style={{
-                        ...animClass(1).style,
-                        borderColor: theme.card_border,
-                        backgroundColor: theme.card_bg,
-                      }}
-                    >
-                      <table className="w-full h-full border-collapse table-auto">
-                        <thead>
-                          <tr style={{ backgroundColor: theme.primary }}>
-                            {headers.map((h, cIdx) => (
-                              <th
-                                key={cIdx}
-                                className="relative group/colhdr text-left font-bold align-middle"
-                                style={{
-                                  color: isLightHex(theme.primary) ? '#0F172A' : '#FFFFFF',
-                                  fontSize: pt(headerPt),
-                                  padding: `${ptFixed(11)} ${ptFixed(14)}`,
-                                }}
-                              >
-                                <InlineEditableText
-                                  editable={editable}
-                                  value={h}
-                                  onChange={(v) =>
-                                    mutateSection(slide.chIdx, slide.secIdx, (s) => {
-                                      if (!s.table_data) return s;
-                                      const nextH = [...s.table_data.headers];
-                                      nextH[cIdx] = v;
-                                      return { ...s, table_data: { ...s.table_data, headers: nextH } };
-                                    })
-                                  }
-                                />
-                                {editable && headers.length > 1 && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      deleteTableCol(slide.chIdx, slide.secIdx, cIdx);
+                  <div className="flex flex-col h-full justify-between" style={{ gap: ptFixed(10) }}>
+                    {!isHidden('table_card') && (
+                      <EditableSlideBlock
+                        editable={editable}
+                        deleteTitle="Ẩn bảng dữ liệu"
+                        onDelete={() => hideSlideBlock(slide.id, 'table_card')}
+                        {...blockDragProps('table_card', 'Bảng dữ liệu', true)}
+                        className={`rounded-2xl border flex-1 min-h-0 flex flex-col ${animClass(1).className}`}
+                        style={{
+                          ...animClass(1).style,
+                          borderColor: blkBorder('table_card', theme.card_border),
+                          backgroundColor: tblBodyBg,
+                        }}
+                      >
+                        <div className="w-full h-full rounded-2xl overflow-hidden flex-1 flex flex-col">
+                          <table className="w-full h-full border-collapse table-auto">
+                            <thead>
+                              <tr style={{ backgroundColor: tblHdrBg }}>
+                                {headers.map((h, cIdx) => (
+                                  <th
+                                    key={cIdx}
+                                    className="relative group/colhdr text-left font-bold align-middle"
+                                    style={{
+                                      color: isLightHex(tblHdrBg) ? '#0F172A' : '#FFFFFF',
+                                      fontSize: ptBlk(headerPt, 'table_card'),
+                                      padding: `${ptFixed(11)} ${ptFixed(14)}`,
                                     }}
-                                    title="Xóa cột này"
-                                    className="opacity-0 group-hover/colhdr:opacity-100 absolute top-1 right-1 w-4 h-4 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center transition-opacity"
                                   >
-                                    <X className="w-2.5 h-2.5" />
-                                  </button>
-                                )}
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {rows.map((row, rIdx) => (
-                            <tr
-                              key={rIdx}
-                              className="group/trow"
-                              style={{
-                                backgroundColor: rIdx % 2 === 1 ? altBg : theme.card_bg,
-                                borderTop: `1px solid ${theme.card_border}`,
-                              }}
-                            >
-                              {headers.map((_, cIdx) => (
-                                <td
-                                  key={cIdx}
-                                  className={`relative align-middle leading-snug ${cIdx === 0 ? 'font-bold' : ''}`}
-                                  style={{
-                                    fontSize: pt(cellPt),
-                                    padding: `${ptFixed(9)} ${ptFixed(14)}`,
-                                    color:
-                                      cIdx === 0
-                                        ? theme.is_dark
-                                          ? theme.accent
-                                          : theme.primary
-                                        : textColorOverride || theme.text_primary,
-                                  }}
-                                >
-                                  <InlineEditableText
-                                    editable={editable}
-                                    multiline
-                                    value={row[cIdx] || ''}
-                                    onChange={(v) =>
-                                      mutateSection(slide.chIdx, slide.secIdx, (s) => {
-                                        if (!s.table_data) return s;
-                                        const nextRows = s.table_data.rows.map((r, ri) => {
-                                          if (ri !== rIdx) return r;
-                                          const copy = [...r];
-                                          copy[cIdx] = v;
-                                          return copy;
-                                        });
-                                        return { ...s, table_data: { ...s.table_data, rows: nextRows } };
-                                      })
-                                    }
-                                  />
-                                  {editable && cIdx === headers.length - 1 && rows.length > 1 && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        deleteTableRow(slide.chIdx, slide.secIdx, rIdx);
-                                      }}
-                                      title="Xóa hàng này"
-                                      className="opacity-0 group-hover/trow:opacity-100 absolute top-1/2 -translate-y-1/2 right-1.5 w-4 h-4 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center transition-opacity"
-                                    >
-                                      <X className="w-2.5 h-2.5" />
-                                    </button>
-                                  )}
-                                </td>
-                              ))}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                                    <InlineEditableText
+                                      editable={editable}
+                                      value={h}
+                                      onChange={(v) =>
+                                        mutateSection(slide.chIdx, slide.secIdx, (s) => {
+                                          if (!s.table_data) return s;
+                                          const nextH = [...s.table_data.headers];
+                                          nextH[cIdx] = v;
+                                          return {
+                                            ...s,
+                                            table_data: { ...s.table_data, headers: nextH },
+                                          };
+                                        })
+                                      }
+                                    />
+                                    {editable && headers.length > 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          deleteTableCol(slide.chIdx, slide.secIdx, cIdx);
+                                        }}
+                                        title="Xóa cột này"
+                                        className="opacity-0 group-hover/colhdr:opacity-100 absolute top-1 right-1 w-4 h-4 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center transition-opacity"
+                                      >
+                                        <X className="w-2.5 h-2.5" />
+                                      </button>
+                                    )}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {rows.map((row, rIdx) => {
+                                const realRowIdx = rowBaseOffset + rIdx;
+                                return (
+                                  <tr
+                                    key={rIdx}
+                                    className="group/trow"
+                                    style={{
+                                      backgroundColor: rIdx % 2 === 1 ? altBg : tblBodyBg,
+                                      borderTop: `1px solid ${theme.card_border}`,
+                                    }}
+                                  >
+                                    {headers.map((_, cIdx) => (
+                                      <td
+                                        key={cIdx}
+                                        className={`relative align-middle leading-snug ${cIdx === 0 ? 'font-bold' : ''}`}
+                                        style={{
+                                          fontSize: ptBlk(cellPt, 'table_card'),
+                                          padding: `${ptFixed(9)} ${ptFixed(14)}`,
+                                          color:
+                                            cIdx === 0
+                                              ? blkOffset('table_card')?.text_color ||
+                                                (theme.is_dark ? theme.accent : theme.primary)
+                                              : blkText('table_card', theme.text_primary),
+                                        }}
+                                      >
+                                        <InlineEditableText
+                                          editable={editable}
+                                          multiline
+                                          value={row[cIdx] || ''}
+                                          onChange={(v) =>
+                                            mutateSection(slide.chIdx, slide.secIdx, (s) => {
+                                              if (!s.table_data) return s;
+                                              const nextRows = s.table_data.rows.map((r, ri) => {
+                                                if (ri !== realRowIdx) return r;
+                                                const copy = [...r];
+                                                copy[cIdx] = v;
+                                                return copy;
+                                              });
+                                              return {
+                                                ...s,
+                                                table_data: { ...s.table_data, rows: nextRows },
+                                              };
+                                            })
+                                          }
+                                        />
+                                        {editable && cIdx === headers.length - 1 && rows.length > 1 && (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              deleteTableRow(slide.chIdx, slide.secIdx, realRowIdx);
+                                            }}
+                                            title="Xóa hàng này"
+                                            className="opacity-0 group-hover/trow:opacity-100 absolute top-1/2 -translate-y-1/2 right-1.5 w-4 h-4 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center transition-opacity"
+                                          >
+                                            <X className="w-2.5 h-2.5" />
+                                          </button>
+                                        )}
+                                      </td>
+                                    ))}
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </EditableSlideBlock>
+                    )}
 
-                    {td.caption && (
-                      <div
+                    {td.caption && !isHidden('table_caption') && (
+                      <EditableSlideBlock
+                        editable={editable}
+                        deleteTitle="Ẩn chú thích bảng"
+                        onDelete={() => hideSlideBlock(slide.id, 'table_caption')}
+                        {...blockDragProps('table_caption', 'Chú thích bảng')}
                         className="italic flex-shrink-0 truncate"
-                        style={{ color: theme.text_secondary, fontSize: ptFixed(12) }}
+                        style={{ color: blkText('table_caption', theme.text_secondary), fontSize: ptBlk(12, 'table_caption') }}
                       >
                         {td.caption}
-                      </div>
+                      </EditableSlideBlock>
                     )}
 
                     {showRs && slide.researchSuggestion && (
-                      <div
+                      <EditableSlideBlock
+                        editable={editable}
+                        deleteTitle="Ẩn thanh gợi ý số liệu"
+                        onDelete={() => hideSlideBlock(slide.id, 'rs_bar')}
+                        {...blockDragProps('rs_bar', 'Gợi ý số liệu', true)}
                         className="rounded-xl border flex items-center flex-shrink-0"
                         style={{
-                          backgroundColor: theme.is_dark ? '#451A03' : '#FFFBEB',
-                          borderColor: '#F59E0B',
+                          backgroundColor: blkBg('rs_bar', theme.is_dark ? '#451A03' : '#FFFBEB'),
+                          borderColor: blkBorder('rs_bar', '#F59E0B'),
                           padding: `${ptFixed(8)} ${ptFixed(14)}`,
-                          fontSize: ptFixed(11.5),
-                          color: theme.is_dark ? '#FEF3C7' : '#78350F',
+                          fontSize: ptBlk(11.5, 'rs_bar'),
+                          color: blkText('rs_bar', theme.is_dark ? '#FEF3C7' : '#78350F'),
                         }}
                       >
                         <span className="truncate">
@@ -2354,115 +2906,490 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                           </strong>
                           {slide.researchSuggestion.missing_data}
                         </span>
-                      </div>
+                      </EditableSlideBlock>
                     )}
                   </div>
                 );
               })()}
 
-              {/* TIMELINE LAYOUT (Horizontal Progression with Aligned Cards) */}
+              {/* TIMELINE LAYOUT (Alternating Zig-Zag Central Axis for 4-5 milestones; Wide Balanced Stepper for 1-3) */}
               {slide.layout === 'timeline' && (() => {
                 const milestones = slide.items.slice(0, 5);
                 const n = Math.max(1, milestones.length);
-                const baseT = n <= 3 ? 18 : n === 4 ? 16.5 : 15;
-                const baseD = n <= 3 ? 15.5 : n === 4 ? 14.2 : 13.5;
-                const sizes = computeAdaptivePt(milestones, baseT, baseD);
                 const accentCycle = [theme.primary, theme.secondary, theme.accent];
+                const isSpineDraw = !editMode && activeAnimation === 'cascade_axis';
 
-                return (
-                  <div className="flex flex-col h-full" style={{ gap: ptFixed(12) }}>
-                    {/* Top Horizontal Node Track */}
-                    <div
-                      className="relative grid flex-shrink-0 items-center"
-                      style={{
-                        gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))`,
-                        columnGap: ptFixed(n <= 4 ? 16 : 12),
-                      }}
-                    >
-                      {n > 1 && (
+                // ZIG-ZAG ALTERNATING CENTRAL-AXIS TIMELINE (4-5 milestones: sleek spine dots + GĐ badge centered inside top of each card!)
+                if (n >= 4) {
+                  const centers =
+                    n === 5 ? [16.5, 33.25, 50.0, 66.75, 83.5] : [20.0, 40.0, 60.0, 80.0];
+                  const cardW = n === 5 ? 31.0 : 38.0;
+                  const sizes = computeAdaptivePt(
+                    milestones,
+                    n === 4 ? 19.0 : 18.0,
+                    n === 4 ? 16.0 : 15.0,
+                    190,
+                    310
+                  );
+
+                  return (
+                    <div className="relative w-full h-full">
+                      {/* Central Glowing Gradient Progression Spine + Minimal Precision Nodes */}
+                      {!isHidden('tl_track') && (
                         <div
-                          className="absolute left-0 right-0"
-                          style={{
-                            top: '50%',
-                            height: ptFixed(3),
-                            backgroundColor: theme.card_border,
-                            marginLeft: `${50 / n}%`,
-                            marginRight: `${50 / n}%`,
-                          }}
-                        />
-                      )}
-                      {milestones.map((item, idx) => {
-                        const acc = accentCycle[idx % accentCycle.length];
-                        const nodeLbl = (item.label || `GĐ ${idx + 1}`).trim();
-                        return (
-                          <div key={idx} className="relative z-10 flex justify-center">
-                            <span
-                              className="rounded-full font-extrabold text-white uppercase tracking-wide shadow-xs"
+                          className="absolute left-0 right-0 z-10"
+                          style={{ top: '41.5%', height: '17%' }}
+                        >
+                          <EditableSlideBlock
+                            editable={editable}
+                            deleteTitle="Ẩn trục thời gian trung tâm"
+                            onDelete={() => hideSlideBlock(slide.id, 'tl_track')}
+                            {...blockDragProps('tl_track', 'Trục tiến trình trung tâm')}
+                            resizable={false}
+                            className="w-full h-full"
+                          >
+                            {/* Outer positioning wrapper (never animated directly so translateY(-50%) stays locked!) */}
+                            <div
+                              className="absolute"
                               style={{
-                                backgroundColor: acc,
-                                fontSize: ptFixed(12),
-                                padding: `${ptFixed(5)} ${ptFixed(14)}`,
+                                left: '2.5%',
+                                right: '1.5%',
+                                top: '50%',
+                                transform: 'translateY(-50%)',
                               }}
                             >
-                              {nodeLbl}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
+                              <div
+                                className={`w-full flex items-center ${isSpineDraw ? 'anim-spine_draw' : ''}`}
+                                style={{ animationDelay: isSpineDraw ? '60ms' : undefined }}
+                              >
+                                <div
+                                  className="flex-1 rounded-full"
+                                  style={{
+                                    height: ptFixed(4),
+                                    background: `linear-gradient(90deg, ${theme.primary}, ${theme.secondary}, ${theme.accent})`,
+                                    opacity: theme.is_dark ? 0.88 : 0.78,
+                                  }}
+                                />
+                                <div
+                                  style={{
+                                    width: 0,
+                                    height: 0,
+                                    borderTop: `${ptFixed(6.5)} solid transparent`,
+                                    borderBottom: `${ptFixed(6.5)} solid transparent`,
+                                    borderLeft: `${ptFixed(11)} solid ${theme.accent}`,
+                                    marginLeft: `-${ptFixed(1)}`,
+                                  }}
+                                />
+                              </div>
+                            </div>
 
-                    {/* Synchronized Milestone Cards */}
-                    <div
-                      className="grid flex-1 min-h-0"
-                      style={{
-                        gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))`,
-                        gridTemplateRows: 'auto 1fr',
-                        columnGap: ptFixed(n <= 4 ? 16 : 12),
-                        rowGap: 0,
-                      }}
-                    >
+                            {/* Precision Connector Stems + Glowing Minimal Circular Nodes */}
+                            {milestones.map((_, idx) => {
+                              const bKey = `tl_${idx}`;
+                              const acc = blkAccent(bKey, accentCycle[idx % accentCycle.length]);
+                              const isTop = idx % 2 === 0;
+                              const cx = centers[idx];
+                              const dotAnim =
+                                !editMode && activeAnimation !== 'none'
+                                  ? {
+                                      className: `anim-${activeAnimation}`,
+                                      style: {
+                                        animationDelay: isSpineDraw
+                                          ? `${160 + idx * 130}ms`
+                                          : `${(idx + 1) * 110}ms`,
+                                      },
+                                    }
+                                  : { className: '', style: {} };
+
+                              return (
+                                <React.Fragment key={idx}>
+                                  {/* Vertical Connector Stem */}
+                                  <div
+                                    className="pointer-events-none absolute"
+                                    style={{
+                                      left: `${cx}%`,
+                                      top: isTop ? '0%' : '50%',
+                                      height: '50%',
+                                      width: ptFixed(2.5),
+                                      transform: 'translateX(-50%)',
+                                      backgroundColor: acc,
+                                      opacity: 0.7,
+                                    }}
+                                  />
+                                  {/* Tiny Anchor Dot where stem touches card edge */}
+                                  <div
+                                    className="pointer-events-none absolute rounded-full"
+                                    style={{
+                                      left: `${cx}%`,
+                                      top: isTop ? '0%' : '100%',
+                                      width: ptFixed(6.5),
+                                      height: ptFixed(6.5),
+                                      transform: 'translate(-50%, -50%)',
+                                      backgroundColor: acc,
+                                    }}
+                                  />
+                                  {/* Minimal Glowing Ring-Dot Dead-Centered on Central Spine */}
+                                  <div
+                                    className="pointer-events-none absolute z-20"
+                                    style={{
+                                      left: `${cx}%`,
+                                      top: '50%',
+                                      transform: 'translate(-50%, -50%)',
+                                    }}
+                                  >
+                                    <div
+                                      className={`rounded-full flex items-center justify-center ${dotAnim.className}`}
+                                      style={{
+                                        ...dotAnim.style,
+                                        width: ptFixed(18),
+                                        height: ptFixed(18),
+                                        backgroundColor: acc,
+                                        boxShadow: `0 0 0 ${ptFixed(3.5)} ${
+                                          theme.is_dark ? 'rgba(15,23,42,0.92)' : 'rgba(255,255,255,0.96)'
+                                        }, 0 4px 10px -2px rgba(15,23,42,0.22)`,
+                                      }}
+                                    >
+                                      <div
+                                        className="rounded-full"
+                                        style={{
+                                          width: ptFixed(6),
+                                          height: ptFixed(6),
+                                          backgroundColor: isLightHex(acc) ? '#0F172A' : '#FFFFFF',
+                                          opacity: 0.92,
+                                        }}
+                                      />
+                                    </div>
+                                  </div>
+                                </React.Fragment>
+                              );
+                            })}
+                          </EditableSlideBlock>
+                        </div>
+                      )}
+
+                      {/* Alternating Wide Milestone Cards (Top: 1, 3, 5 | Bottom: 2, 4) with GĐ Badge Centered at Top */}
                       {milestones.map((item, idx) => {
+                        const bKey = `tl_${idx}`;
+                        if (isHidden(bKey)) return null;
                         const gIdx = slide.chunkOffset + idx;
-                        const a = animClass(idx + 1);
-                        const acc = accentCycle[idx % accentCycle.length];
+                        const isTop = idx % 2 === 0;
+                        const cx = centers[idx];
+                        const leftPct = Math.max(0, Math.min(100 - cardW, cx - cardW / 2));
+                        const acc = blkAccent(bKey, accentCycle[idx % accentCycle.length]);
+                        const cardBg = blkBg(bKey, theme.card_bg);
+                        const cardBorder = blkBorder(bKey, theme.card_border);
+                        const surf = getCardStyle(cardBg, cardBorder, Boolean(blkOffset(bKey)?.bg_color));
+                        const nodeLbl = (item.label || `GĐ ${idx + 1}`).trim();
+                        const a = isSpineDraw
+                          ? {
+                              className: 'anim-cascade_axis',
+                              style: { animationDelay: `${200 + idx * 140}ms` },
+                            }
+                          : animClass(idx + 1);
 
                         return (
                           <div
                             key={idx}
-                            className={`relative group/tl rounded-2xl border overflow-hidden ${a.className}`}
+                            className="absolute"
+                            style={{
+                              left: `${leftPct}%`,
+                              width: `${cardW}%`,
+                              top: isTop ? '0%' : '58.5%',
+                              height: '41.5%',
+                            }}
+                          >
+                            <EditableSlideBlock
+                              editable={editable}
+                              deleteTitle="Xóa mốc thời gian này"
+                              onDelete={() => deleteSubItem(slide.chIdx, slide.secIdx, gIdx)}
+                              {...blockDragProps(bKey, `Mốc ${idx + 1} • ${item.title}`, true)}
+                              className={`w-full h-full flex flex-col group/tl ${surf.radiusClass} ${
+                                editable ? '' : 'overflow-hidden'
+                              } ${a.className}`}
+                              style={{
+                                ...a.style,
+                                ...surf.surfaceStyle,
+                                padding: isMinimal
+                                  ? `${ptFixed(11)} ${ptFixed(10)} ${ptFixed(8)}`
+                                  : `${ptFixed(isSwiss ? 14 : 12)} ${ptFixed(18)} ${ptFixed(12)}`,
+                                gap: ptFixed(6),
+                              }}
+                            >
+                              {(isMinimal || isSwiss) && renderTopAccent(acc)}
+
+                              {/* Centered Stage Pill Badge inside Top of Card (aligned straight with vertical stem!) */}
+                              <div className="flex justify-center flex-shrink-0">
+                                <span
+                                  className={`inline-flex items-center justify-center ${
+                                    isSwiss ? 'rounded-md' : 'rounded-full'
+                                  } font-extrabold uppercase tracking-wider`}
+                                  style={{
+                                    backgroundColor: isMinimal ? 'transparent' : acc,
+                                    color: isMinimal ? acc : isLightHex(acc) ? '#0F172A' : '#FFFFFF',
+                                    fontSize: ptFixed(11.2),
+                                    padding: isMinimal ? '0' : `${ptFixed(3)} ${ptFixed(14)}`,
+                                  }}
+                                >
+                                  <InlineEditableText
+                                    editable={editable}
+                                    value={nodeLbl}
+                                    onChange={(v) =>
+                                      mutateSubItem(slide.chIdx, slide.secIdx, gIdx, (it) => ({
+                                        ...it,
+                                        label: v,
+                                      }))
+                                    }
+                                  />
+                                </span>
+                              </div>
+
+                              {/* Centered Bold Title */}
+                              <div
+                                className="font-extrabold leading-snug text-center border-b flex-shrink-0"
+                                style={{
+                                  color: blkText(bKey, theme.text_primary),
+                                  fontSize: ptBlk(sizes.titlePt, bKey),
+                                  paddingBottom: ptFixed(6),
+                                  borderColor: cardBorder,
+                                }}
+                              >
+                                <InlineEditableText
+                                  editable={editable}
+                                  value={item.title}
+                                  onChange={(v) =>
+                                    mutateSubItem(slide.chIdx, slide.secIdx, gIdx, (it) => ({
+                                      ...it,
+                                      title: v,
+                                    }))
+                                  }
+                                />
+                              </div>
+
+                              {/* Crisp Bullet Details */}
+                              <div
+                                className="flex flex-col flex-1 justify-center overflow-hidden min-h-0"
+                                style={{ gap: ptFixed(4) }}
+                              >
+                                {item.details.map((d, di) => (
+                                  <div
+                                    key={di}
+                                    className="group/det flex items-start leading-snug"
+                                    style={{
+                                      color: blkText(bKey, theme.text_secondary),
+                                      fontSize: ptBlk(sizes.detailPt, bKey),
+                                      gap: ptFixed(7),
+                                    }}
+                                  >
+                                    <span style={{ color: acc, fontWeight: 800 }}>•</span>
+                                    <InlineEditableText
+                                      editable={editable}
+                                      multiline
+                                      className="flex-1"
+                                      value={d.replace(/^[•\-*\s]+/, '')}
+                                      onChange={(v) =>
+                                        mutateSubItem(slide.chIdx, slide.secIdx, gIdx, (it) => {
+                                          const dets = [...it.details];
+                                          dets[di] = v;
+                                          return { ...it, details: dets };
+                                        })
+                                      }
+                                    />
+                                    {editable && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          deleteSubItemDetail(slide.chIdx, slide.secIdx, gIdx, di);
+                                        }}
+                                        title="Xóa dòng này"
+                                        className="opacity-0 group-hover/det:opacity-100 text-red-400 hover:text-red-600 p-0.5 flex-shrink-0 transition-opacity"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                  </div>
+                                ))}
+                                {editable && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      mutateSubItem(slide.chIdx, slide.secIdx, gIdx, (it) => ({
+                                        ...it,
+                                        details: [...it.details, 'Ý mới...'],
+                                      }));
+                                    }}
+                                    className="opacity-0 group-hover/tl:opacity-100 self-start text-[11px] font-bold text-blue-600 hover:underline transition-opacity"
+                                  >
+                                    + Thêm dòng
+                                  </button>
+                                )}
+                                {item.highlight && (
+                                  <div
+                                    className="font-bold leading-snug"
+                                    style={{
+                                      color: theme.is_dark ? theme.accent : theme.primary,
+                                      fontSize: ptBlk(Math.max(13, sizes.detailPt - 0.8), bKey),
+                                    }}
+                                  >
+                                    ★{' '}
+                                    <InlineEditableText
+                                      editable={editable}
+                                      value={item.highlight}
+                                      onChange={(v) =>
+                                        mutateSubItem(slide.chIdx, slide.secIdx, gIdx, (it) => ({
+                                          ...it,
+                                          highlight: v || null,
+                                        }))
+                                      }
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            </EditableSlideBlock>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                }
+
+                // 1..3 MILESTONES: Wide Balanced Connected Horizontal Timeline
+                const baseT = n <= 2 ? 21 : 19.5;
+                const baseD = n <= 2 ? 17.5 : 16;
+                const sizes = computeAdaptivePt(milestones, baseT, baseD);
+                const maxDets = Math.max(...milestones.map((m) => (m.details?.length || 0) + (m.highlight ? 1 : 0)), 1);
+                const isConciseTl = maxDets <= 2;
+
+                return (
+                  <div
+                    className={`flex flex-col h-full ${isConciseTl ? 'justify-center' : ''}`}
+                    style={{ gap: ptFixed(16) }}
+                  >
+                    {/* Top Horizontal Node Track */}
+                    {!isHidden('tl_track') && (
+                      <EditableSlideBlock
+                        editable={editable}
+                        deleteTitle="Ẩn thanh mốc thời gian"
+                        onDelete={() => hideSlideBlock(slide.id, 'tl_track')}
+                        {...blockDragProps('tl_track', 'Trục mốc thời gian')}
+                        resizable={false}
+                        className="relative grid flex-shrink-0 items-center"
+                        style={{
+                          gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))`,
+                          columnGap: ptFixed(20),
+                        }}
+                      >
+                        {n > 1 && (
+                          <div
+                            className="absolute left-0 right-0"
+                            style={{
+                              top: '50%',
+                              transform: 'translateY(-50%)',
+                              marginLeft: `${50 / n}%`,
+                              marginRight: `${50 / n}%`,
+                            }}
+                          >
+                            <div
+                              className={`w-full rounded-full ${
+                                isSpineDraw ? 'anim-spine_draw' : ''
+                              }`}
+                              style={{
+                                height: ptFixed(4),
+                                background: `linear-gradient(90deg, ${theme.primary}, ${theme.secondary}, ${theme.accent})`,
+                                opacity: 0.65,
+                              }}
+                            />
+                          </div>
+                        )}
+                        {milestones.map((item, idx) => {
+                          const bKey = `tl_${idx}`;
+                          const acc = blkAccent(bKey, accentCycle[idx % accentCycle.length]);
+                          const nodeLbl = (item.label || `GĐ ${idx + 1}`).trim();
+                          const gIdx = slide.chunkOffset + idx;
+                          return (
+                            <div key={idx} className="relative z-10 flex justify-center">
+                              <span
+                                className={`${
+                                  isSwiss ? 'rounded-md' : 'rounded-full'
+                                } font-extrabold uppercase tracking-wide`}
+                                style={{
+                                  backgroundColor: acc,
+                                  color: isLightHex(acc) ? '#0F172A' : '#FFFFFF',
+                                  fontSize: ptFixed(13),
+                                  padding: `${ptFixed(6)} ${ptFixed(18)}`,
+                                  boxShadow: `0 0 0 ${ptFixed(3.5)} ${
+                                    theme.is_dark ? 'rgba(15,23,42,0.88)' : 'rgba(255,255,255,0.95)'
+                                  }, 0 6px 14px -4px rgba(15,23,42,0.18)`,
+                                }}
+                              >
+                                <InlineEditableText
+                                  editable={editable}
+                                  value={nodeLbl}
+                                  onChange={(v) =>
+                                    mutateSubItem(slide.chIdx, slide.secIdx, gIdx, (it) => ({
+                                      ...it,
+                                      label: v,
+                                    }))
+                                  }
+                                />
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </EditableSlideBlock>
+                    )}
+
+                    {/* Synchronized Draggable Milestone Cards */}
+                    <div
+                      className={`grid ${isConciseTl ? '' : 'flex-1'} min-h-0`}
+                      style={{
+                        gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))`,
+                        gridTemplateRows: 'auto 1fr',
+                        columnGap: ptFixed(20),
+                        rowGap: 0,
+                        height: isConciseTl ? '64%' : undefined,
+                      }}
+                    >
+                      {milestones.map((item, idx) => {
+                        const bKey = `tl_${idx}`;
+                        if (isHidden(bKey)) return <div key={idx} />;
+                        const gIdx = slide.chunkOffset + idx;
+                        const a = animClass(idx + 1);
+                        const acc = blkAccent(bKey, accentCycle[idx % accentCycle.length]);
+                        const cardBg = blkBg(bKey, theme.card_bg);
+                        const cardBorder = blkBorder(bKey, theme.card_border);
+                        const surf = getCardStyle(cardBg, cardBorder, Boolean(blkOffset(bKey)?.bg_color));
+
+                        return (
+                          <EditableSlideBlock
+                            key={idx}
+                            editable={editable}
+                            deleteTitle="Xóa mốc thời gian này"
+                            onDelete={() => deleteSubItem(slide.chIdx, slide.secIdx, gIdx)}
+                            {...blockDragProps(bKey, `Mốc ${idx + 1} • ${item.title}`, true)}
+                            className={`group/tl ${surf.radiusClass} ${editable ? '' : 'overflow-hidden'} ${a.className}`}
                             style={{
                               ...a.style,
+                              ...surf.surfaceStyle,
                               gridRow: '1 / span 2',
                               display: 'grid',
                               gridTemplateRows: 'subgrid',
-                              backgroundColor: theme.card_bg,
-                              borderColor: theme.card_border,
-                              borderTopWidth: ptFixed(5),
-                              borderTopColor: acc,
-                              padding: `${ptFixed(14)} ${ptFixed(16)}`,
+                              padding: isMinimal
+                                ? `${ptFixed(18)} ${ptFixed(6)} ${ptFixed(8)} ${ptFixed(2)}`
+                                : `${ptFixed(24)} ${ptFixed(22)} ${ptFixed(18)}`,
                             }}
                           >
-                            {editable && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  deleteSubItem(slide.chIdx, slide.secIdx, gIdx);
-                                }}
-                                title="Xóa mốc này"
-                                className="opacity-0 group-hover/tl:opacity-100 absolute top-2 right-2 z-20 w-5 h-5 rounded-full bg-red-500 hover:bg-red-600 text-white shadow flex items-center justify-center transition-opacity"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
-                            )}
+                            {renderTopAccent(acc)}
+                            {renderWatermark(String(idx + 1).padStart(2, '0'), acc, 36)}
                             <div
-                              className="font-bold leading-snug border-b"
+                              className="font-extrabold leading-snug border-b"
                               style={{
-                                color: textColorOverride || theme.text_primary,
-                                fontSize: pt(sizes.titlePt),
-                                paddingBottom: ptFixed(9),
-                                marginBottom: ptFixed(10),
-                                borderColor: theme.card_border,
+                                color: blkText(bKey, theme.text_primary),
+                                fontSize: ptBlk(sizes.titlePt, bKey),
+                                paddingBottom: ptFixed(10),
+                                marginBottom: ptFixed(12),
+                                borderColor: cardBorder,
                               }}
                             >
                               <InlineEditableText
@@ -2476,18 +3403,18 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                 }
                               />
                             </div>
-                            <div className="flex flex-col overflow-hidden min-h-0" style={{ gap: ptFixed(7) }}>
-                              {item.details.slice(0, 4).map((d, di) => (
+                            <div className="flex flex-col overflow-hidden min-h-0" style={{ gap: ptFixed(9) }}>
+                              {item.details.map((d, di) => (
                                 <div
                                   key={di}
-                                  className="flex items-start leading-snug"
+                                  className="group/det flex items-start leading-snug"
                                   style={{
-                                    color: textColorOverride || theme.text_secondary,
-                                    fontSize: pt(sizes.detailPt),
-                                    gap: ptFixed(6),
+                                    color: blkText(bKey, theme.text_secondary),
+                                    fontSize: ptBlk(sizes.detailPt, bKey),
+                                    gap: ptFixed(8),
                                   }}
                                 >
-                                  <span style={{ color: theme.secondary, fontWeight: 700 }}>•</span>
+                                  <span style={{ color: acc, fontWeight: 700 }}>•</span>
                                   <InlineEditableText
                                     editable={editable}
                                     multiline
@@ -2501,21 +3428,59 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                       })
                                     }
                                   />
+                                  {editable && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        deleteSubItemDetail(slide.chIdx, slide.secIdx, gIdx, di);
+                                      }}
+                                      title="Xóa dòng này"
+                                      className="opacity-0 group-hover/det:opacity-100 text-red-400 hover:text-red-600 p-0.5 flex-shrink-0 transition-opacity"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  )}
                                 </div>
                               ))}
+                              {editable && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    mutateSubItem(slide.chIdx, slide.secIdx, gIdx, (it) => ({
+                                      ...it,
+                                      details: [...it.details, 'Ý mới...'],
+                                    }));
+                                  }}
+                                  className="opacity-0 group-hover/tl:opacity-100 self-start text-[11px] font-bold text-blue-600 hover:underline transition-opacity"
+                                >
+                                  + Thêm dòng
+                                </button>
+                              )}
                               {item.highlight && (
                                 <div
                                   className="font-bold leading-snug mt-auto"
                                   style={{
                                     color: theme.is_dark ? theme.accent : theme.primary,
-                                    fontSize: pt(Math.max(13, sizes.detailPt - 0.8)),
+                                    fontSize: ptBlk(Math.max(14, sizes.detailPt - 0.8), bKey),
                                   }}
                                 >
-                                  ★ {item.highlight}
+                                  ★{' '}
+                                  <InlineEditableText
+                                    editable={editable}
+                                    value={item.highlight}
+                                    onChange={(v) =>
+                                      mutateSubItem(slide.chIdx, slide.secIdx, gIdx, (it) => ({
+                                        ...it,
+                                        highlight: v || null,
+                                      }))
+                                    }
+                                  />
                                 </div>
                               )}
                             </div>
-                          </div>
+                          </EditableSlideBlock>
                         );
                       })}
                     </div>
@@ -2573,42 +3538,43 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                         >
                           {rowItems.map((item, cIdx) => {
                             const localIdx = rowIdx * cols + cIdx;
+                            const bKey = `card_${localIdx}`;
+                            if (isHidden(bKey)) return <div key={localIdx} />;
                             const globalItemIdx = slide.chunkOffset + localIdx;
                             const a = animClass(localIdx + 1);
-                            const acc = [theme.primary, theme.secondary, theme.accent, theme.primary][
-                              localIdx % 4
-                            ];
+                            const acc = blkAccent(
+                              bKey,
+                              [theme.primary, theme.secondary, theme.accent, theme.primary][
+                                localIdx % 4
+                              ]
+                            );
+                            const cardBg = blkBg(bKey, theme.card_bg);
+                            const cardBorder = blkBorder(bKey, theme.card_border);
+                            const surf = getCardStyle(cardBg, cardBorder, Boolean(blkOffset(bKey)?.bg_color));
+                            const badgeStr = normalizeBadgeLabel(item, localIdx);
                             return (
-                              <div
+                              <EditableSlideBlock
                                 key={localIdx}
-                                className={`relative rounded-2xl border overflow-hidden group/card ${a.className}`}
+                                editable={editable}
+                                deleteTitle="Xóa thẻ này"
+                                onDelete={() => deleteSubItem(slide.chIdx, slide.secIdx, globalItemIdx)}
+                                {...blockDragProps(bKey, `Thẻ ${localIdx + 1} • ${item.title}`, true)}
+                                className={`group/card ${surf.radiusClass} ${editable ? '' : 'overflow-hidden'} ${a.className}`}
                                 style={{
                                   ...a.style,
+                                  ...surf.surfaceStyle,
                                   gridRow: rowHasHl ? '1 / span 3' : '1 / span 2',
                                   display: 'grid',
                                   gridTemplateRows: 'subgrid',
-                                  backgroundColor: theme.card_bg,
-                                  borderColor: theme.card_border,
-                                  borderTopWidth: ptFixed(isHeroSingle ? 6 : 5),
-                                  borderTopColor: acc,
-                                  padding: `${ptFixed(isHeroSingle ? 26 : isSingleRow ? 16 : 11)} ${ptFixed(
-                                    isHeroSingle ? 34 : isSingleRow ? 20 : 18
-                                  )}`,
+                                  padding: isMinimal
+                                    ? `${ptFixed(isHeroSingle ? 22 : 16)} ${ptFixed(8)} ${ptFixed(10)} ${ptFixed(2)}`
+                                    : `${ptFixed(isHeroSingle ? 30 : isSingleRow ? 22 : 18)} ${ptFixed(
+                                        isHeroSingle ? 34 : isSingleRow ? 22 : 18
+                                      )} ${ptFixed(isHeroSingle ? 24 : isSingleRow ? 18 : 13)}`,
                                 }}
                               >
-                                {editable && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      deleteSubItem(slide.chIdx, slide.secIdx, globalItemIdx);
-                                    }}
-                                    title="Xóa thẻ này"
-                                    className="opacity-0 group-hover/card:opacity-100 absolute top-2 right-2 z-20 w-5 h-5 rounded-full bg-red-500 hover:bg-red-600 text-white shadow flex items-center justify-center transition-opacity"
-                                  >
-                                    <X className="w-3 h-3" />
-                                  </button>
-                                )}
+                                {renderTopAccent(acc)}
+                                {renderWatermark(badgeStr, acc, isHeroSingle ? 46 : isSingleRow ? 36 : 30)}
                                 {/* ZONE 1: Header */}
                                 <div
                                   className="flex items-center border-b"
@@ -2616,27 +3582,44 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                     gap: ptFixed(isHeroSingle ? 14 : 11),
                                     paddingBottom: ptFixed(isHeroSingle ? 16 : isSingleRow ? 11 : 7),
                                     marginBottom: ptFixed(isHeroSingle ? 20 : isSingleRow ? 12 : 8),
-                                    borderColor: theme.card_border,
+                                    borderColor: cardBorder,
                                   }}
                                 >
                                   <span
-                                    className="rounded-full font-extrabold text-white flex-shrink-0 text-center"
+                                    className={`${
+                                      isMinimal ? '' : isSwiss ? 'rounded-md' : 'rounded-full'
+                                    } font-extrabold flex-shrink-0 text-center`}
                                     style={{
-                                      backgroundColor: acc,
-                                      fontSize: ptFixed(isHeroSingle ? 15.5 : isSingleRow ? 13 : 11.5),
-                                      minWidth: ptFixed(isHeroSingle ? 50 : isSingleRow ? 42 : 38),
-                                      padding: `${ptFixed(isHeroSingle ? 5 : isSingleRow ? 4 : 3)} ${ptFixed(
-                                        isHeroSingle ? 12 : 8
-                                      )}`,
+                                      backgroundColor: isMinimal ? 'transparent' : acc,
+                                      color: isMinimal ? acc : isLightHex(acc) ? '#0F172A' : '#FFFFFF',
+                                      fontSize: ptFixed(
+                                        isMinimal
+                                          ? isHeroSingle
+                                            ? 26
+                                            : isSingleRow
+                                            ? 21
+                                            : 17
+                                          : isHeroSingle
+                                          ? 15.5
+                                          : isSingleRow
+                                          ? 13
+                                          : 11.5
+                                      ),
+                                      minWidth: isMinimal ? undefined : ptFixed(isHeroSingle ? 50 : isSingleRow ? 42 : 38),
+                                      padding: isMinimal
+                                        ? '0'
+                                        : `${ptFixed(isHeroSingle ? 5 : isSingleRow ? 4 : 3)} ${ptFixed(
+                                            isHeroSingle ? 12 : 8
+                                          )}`,
                                     }}
                                   >
-                                    {normalizeBadgeLabel(item, localIdx)}
+                                    {badgeStr}
                                   </span>
                                   <h3
                                     className="font-bold leading-snug flex-1"
                                     style={{
-                                      color: textColorOverride || theme.text_primary,
-                                      fontSize: pt(sizes.titlePt),
+                                      color: blkText(bKey, theme.text_primary),
+                                      fontSize: ptBlk(sizes.titlePt, bKey),
                                     }}
                                   >
                                     <InlineEditableText
@@ -2665,12 +3648,12 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                       key={di}
                                       className="group/det flex items-start leading-snug"
                                       style={{
-                                        color: textColorOverride || theme.text_secondary,
-                                        fontSize: pt(sizes.detailPt),
+                                        color: blkText(bKey, theme.text_secondary),
+                                        fontSize: ptBlk(sizes.detailPt, bKey),
                                         gap: ptFixed(8),
                                       }}
                                     >
-                                      <span style={{ color: theme.secondary, fontWeight: 700 }}>•</span>
+                                      <span style={{ color: blkAccent(bKey, theme.secondary), fontWeight: 700 }}>•</span>
                                       <InlineEditableText
                                         editable={editable}
                                         multiline
@@ -2726,9 +3709,9 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                           backgroundColor: theme.is_dark
                                             ? theme.content_bg
                                             : theme.badge_bg,
-                                          borderColor: theme.is_dark ? theme.accent : theme.card_border,
+                                          borderColor: theme.is_dark ? theme.accent : cardBorder,
                                           color: theme.is_dark ? theme.accent : theme.primary,
-                                          fontSize: pt(hlFontPt),
+                                          fontSize: ptBlk(hlFontPt, bKey),
                                           padding: `${ptFixed(9)} ${ptFixed(13)}`,
                                         }}
                                       >
@@ -2754,7 +3737,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                     )}
                                   </div>
                                 )}
-                              </div>
+                              </EditableSlideBlock>
                             );
                           })}
                         </div>
@@ -2786,69 +3769,83 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                   return (
                     <div className="flex flex-col h-full" style={{ gap: ptFixed(14) }}>
                       {/* Connected Stepper Rail: 01 ──▶ 02 ──▶ 03 */}
-                      <div
-                        className="relative grid flex-shrink-0 items-center"
-                        style={{
-                          gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))`,
-                          columnGap: ptFixed(20),
-                        }}
-                      >
-                        {/* Horizontal progress track */}
-                        <div
-                          className="absolute left-0 right-0"
+                      {!isHidden('step_rail') && (
+                        <EditableSlideBlock
+                          editable={editable}
+                          deleteTitle="Ẩn thanh tiến trình bước"
+                          onDelete={() => hideSlideBlock(slide.id, 'step_rail')}
+                          {...blockDragProps('step_rail', 'Thanh tiến trình')}
+                          resizable={false}
+                          className="relative grid flex-shrink-0 items-center"
                           style={{
-                            top: '50%',
-                            height: ptFixed(3),
-                            background: `linear-gradient(90deg, ${theme.primary}, ${theme.secondary})`,
-                            opacity: 0.35,
-                            marginLeft: `${50 / n}%`,
-                            marginRight: `${50 / n}%`,
-                            transform: 'translateY(-50%)',
+                            gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))`,
+                            columnGap: ptFixed(20),
                           }}
-                        />
-                        {/* Directional chevrons between nodes */}
-                        {Array.from({ length: n - 1 }).map((_, k) => (
+                        >
                           <div
-                            key={`arr-${k}`}
-                            className="absolute z-10 flex items-center justify-center rounded-full shadow-xs"
+                            className="absolute left-0 right-0"
                             style={{
-                              left: `${((k + 1) * 100) / n}%`,
                               top: '50%',
-                              transform: 'translate(-50%, -50%)',
-                              width: ptFixed(24),
-                              height: ptFixed(24),
-                              backgroundColor: theme.card_bg,
-                              border: `1.5px solid ${theme.card_border}`,
-                              color: theme.secondary,
-                              fontSize: ptFixed(13),
-                              fontWeight: 900,
+                              marginLeft: `${50 / n}%`,
+                              marginRight: `${50 / n}%`,
+                              transform: 'translateY(-50%)',
                             }}
                           >
-                            →
+                            <div
+                              className={`w-full rounded-full ${
+                                !editMode && activeAnimation === 'cascade_axis' ? 'anim-spine_draw' : ''
+                              }`}
+                              style={{
+                                height: ptFixed(3.5),
+                                background: `linear-gradient(90deg, ${theme.primary}, ${theme.secondary})`,
+                                opacity: 0.45,
+                              }}
+                            />
                           </div>
-                        ))}
-                        {slide.items.map((item, idx) => {
-                          const acc = accentCycle[idx % accentCycle.length];
-                          return (
-                            <div key={idx} className="relative z-10 flex justify-center">
-                              <div
-                                className="rounded-full flex items-center justify-center font-extrabold text-white shadow-md"
-                                style={{
-                                  backgroundColor: acc,
-                                  width: ptFixed(44),
-                                  height: ptFixed(44),
-                                  fontSize: ptFixed(16),
-                                  boxShadow: `0 0 0 ${ptFixed(4)} ${theme.is_dark ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.92)'}`,
-                                }}
-                              >
-                                {normalizeBadgeLabel(item, idx)}
-                              </div>
+                          {Array.from({ length: n - 1 }).map((_, k) => (
+                            <div
+                              key={`arr-${k}`}
+                              className="absolute z-10 flex items-center justify-center rounded-full shadow-xs"
+                              style={{
+                                left: `${((k + 1) * 100) / n}%`,
+                                top: '50%',
+                                transform: 'translate(-50%, -50%)',
+                                width: ptFixed(24),
+                                height: ptFixed(24),
+                                backgroundColor: theme.card_bg,
+                                border: `1.5px solid ${theme.card_border}`,
+                                color: theme.secondary,
+                                fontSize: ptFixed(13),
+                                fontWeight: 900,
+                              }}
+                            >
+                              →
                             </div>
-                          );
-                        })}
-                      </div>
+                          ))}
+                          {slide.items.map((item, idx) => {
+                            const acc = blkAccent(`step_${idx}`, accentCycle[idx % accentCycle.length]);
+                            return (
+                              <div key={idx} className="relative z-10 flex justify-center">
+                                <div
+                                  className="rounded-full flex items-center justify-center font-extrabold shadow-md"
+                                  style={{
+                                    backgroundColor: acc,
+                                    color: isLightHex(acc) ? '#0F172A' : '#FFFFFF',
+                                    width: ptFixed(44),
+                                    height: ptFixed(44),
+                                    fontSize: ptFixed(16),
+                                    boxShadow: `0 0 0 ${ptFixed(4)} ${theme.is_dark ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.92)'}`,
+                                  }}
+                                >
+                                  {normalizeBadgeLabel(item, idx)}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </EditableSlideBlock>
+                      )}
 
-                      {/* Equal-Height Symmetric Step Cards (Subgrid locked) */}
+                      {/* Equal-Height Symmetric Step Cards (Subgrid locked & Draggable!) */}
                       <div
                         className="grid flex-1 min-h-0"
                         style={{
@@ -2859,47 +3856,44 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                         }}
                       >
                         {slide.items.map((item, idx) => {
+                          const bKey = `step_${idx}`;
+                          if (isHidden(bKey)) return <div key={idx} />;
                           const globalItemIdx = slide.chunkOffset + idx;
                           const a = animClass(idx + 1);
-                          const acc = accentCycle[idx % accentCycle.length];
+                          const acc = blkAccent(bKey, accentCycle[idx % accentCycle.length]);
+                          const cardBg = blkBg(bKey, theme.card_bg);
+                          const cardBorder = blkBorder(bKey, theme.card_border);
+                          const surf = getCardStyle(cardBg, cardBorder, Boolean(blkOffset(bKey)?.bg_color));
                           return (
-                            <div
+                            <EditableSlideBlock
                               key={idx}
-                              className={`relative group/step rounded-2xl border overflow-hidden shadow-xs ${a.className}`}
+                              editable={editable}
+                              deleteTitle="Xóa bước này"
+                              onDelete={() => deleteSubItem(slide.chIdx, slide.secIdx, globalItemIdx)}
+                              {...blockDragProps(bKey, `Bước ${idx + 1} • ${item.title}`, true)}
+                              className={`group/step ${surf.radiusClass} ${editable ? '' : 'overflow-hidden'} ${a.className}`}
                               style={{
                                 ...a.style,
+                                ...surf.surfaceStyle,
                                 gridRow: rowHasHl ? '1 / span 3' : '1 / span 2',
                                 display: 'grid',
                                 gridTemplateRows: 'subgrid',
-                                backgroundColor: theme.card_bg,
-                                borderColor: theme.card_border,
-                                borderTopWidth: ptFixed(5),
-                                borderTopColor: acc,
-                                padding: `${ptFixed(16)} ${ptFixed(20)}`,
+                                padding: isMinimal
+                                  ? `${ptFixed(16)} ${ptFixed(6)} ${ptFixed(8)} ${ptFixed(2)}`
+                                  : `${ptFixed(22)} ${ptFixed(22)} ${ptFixed(18)}`,
                               }}
                             >
-                              {editable && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    deleteSubItem(slide.chIdx, slide.secIdx, globalItemIdx);
-                                  }}
-                                  title="Xóa bước này"
-                                  className="opacity-0 group-hover/step:opacity-100 absolute top-2 right-2 z-20 w-5 h-5 rounded-full bg-red-500 hover:bg-red-600 text-white shadow flex items-center justify-center transition-opacity"
-                                >
-                                  <X className="w-3 h-3" />
-                                </button>
-                              )}
+                              {renderTopAccent(acc)}
+                              {renderWatermark(normalizeBadgeLabel(item, idx), acc, 34)}
                               {/* ZONE 1: Stage Title */}
                               <div
                                 className="font-extrabold leading-snug border-b"
                                 style={{
-                                  color: textColorOverride || theme.text_primary,
-                                  fontSize: pt(sizes.titlePt),
+                                  color: blkText(bKey, theme.text_primary),
+                                  fontSize: ptBlk(sizes.titlePt, bKey),
                                   paddingBottom: ptFixed(10),
                                   marginBottom: ptFixed(12),
-                                  borderColor: theme.card_border,
+                                  borderColor: cardBorder,
                                 }}
                               >
                                 <InlineEditableText
@@ -2923,8 +3917,8 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                     key={di}
                                     className="group/det flex items-start leading-snug"
                                     style={{
-                                      color: textColorOverride || theme.text_secondary,
-                                      fontSize: pt(sizes.detailPt),
+                                      color: blkText(bKey, theme.text_secondary),
+                                      fontSize: ptBlk(sizes.detailPt, bKey),
                                       gap: ptFixed(8),
                                     }}
                                   >
@@ -2981,9 +3975,9 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                       className="rounded-xl border font-bold leading-snug flex items-center flex-1"
                                       style={{
                                         backgroundColor: theme.is_dark ? theme.content_bg : theme.badge_bg,
-                                        borderColor: theme.is_dark ? theme.accent : theme.card_border,
+                                        borderColor: theme.is_dark ? theme.accent : cardBorder,
                                         color: theme.is_dark ? theme.accent : theme.primary,
-                                        fontSize: pt(hlPt),
+                                        fontSize: ptBlk(hlPt, bKey),
                                         padding: `${ptFixed(8)} ${ptFixed(12)}`,
                                       }}
                                     >
@@ -3007,7 +4001,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                   )}
                                 </div>
                               )}
-                            </div>
+                            </EditableSlideBlock>
                           );
                         })}
                       </div>
@@ -3033,48 +4027,47 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                     }}
                   >
                     {slide.items.map((item, idx) => {
+                      const bKey = `step_${idx}`;
+                      if (isHidden(bKey)) return <div key={idx} />;
                       const globalItemIdx = slide.chunkOffset + idx;
                       const a = animClass(idx + 1);
-                      const acc = accentCycle[idx % accentCycle.length];
+                      const acc = blkAccent(bKey, accentCycle[idx % accentCycle.length]);
+                      const cardBg = blkBg(bKey, theme.card_bg);
+                      const cardBorder = blkBorder(bKey, theme.card_border);
+                      const surf = getCardStyle(cardBg, cardBorder, Boolean(blkOffset(bKey)?.bg_color));
+                      const badgeStr = normalizeBadgeLabel(item, idx);
                       return (
-                        <div
+                        <EditableSlideBlock
                           key={idx}
-                          className={`relative group/step rounded-2xl border flex flex-col overflow-hidden shadow-xs ${a.className}`}
+                          editable={editable}
+                          deleteTitle="Xóa bước này"
+                          onDelete={() => deleteSubItem(slide.chIdx, slide.secIdx, globalItemIdx)}
+                          {...blockDragProps(bKey, `Bước ${idx + 1} • ${item.title}`, true)}
+                          className={`group/step ${surf.radiusClass} flex flex-col ${editable ? '' : 'overflow-hidden'} ${a.className}`}
                           style={{
                             ...a.style,
-                            backgroundColor: theme.card_bg,
-                            borderColor: theme.card_border,
-                            borderTopWidth: ptFixed(isHeroStep ? 6 : 5),
-                            borderTopColor: acc,
-                            padding: `${ptFixed(isHeroStep ? 26 : 13)} ${ptFixed(isHeroStep ? 34 : 18)}`,
+                            ...surf.surfaceStyle,
+                            padding: isMinimal
+                              ? `${ptFixed(isHeroStep ? 20 : 14)} ${ptFixed(6)} ${ptFixed(8)} ${ptFixed(2)}`
+                              : `${ptFixed(isHeroStep ? 28 : 19)} ${ptFixed(isHeroStep ? 34 : 18)} ${ptFixed(isHeroStep ? 24 : 14)}`,
                             gap: ptFixed(isHeroStep ? 18 : 8),
                           }}
                         >
-                          {editable && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                deleteSubItem(slide.chIdx, slide.secIdx, globalItemIdx);
-                              }}
-                              title="Xóa bước này"
-                              className="opacity-0 group-hover/step:opacity-100 absolute top-2 right-2 z-20 w-5 h-5 rounded-full bg-red-500 hover:bg-red-600 text-white shadow flex items-center justify-center transition-opacity"
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
-                          )}
+                          {renderTopAccent(acc)}
+                          {renderWatermark(badgeStr, acc, isHeroStep ? 44 : 30)}
                           <div
                             className="flex items-center border-b"
                             style={{
                               gap: ptFixed(isHeroStep ? 14 : 10),
                               paddingBottom: ptFixed(isHeroStep ? 14 : 7),
-                              borderColor: theme.card_border,
+                              borderColor: cardBorder,
                             }}
                           >
                             <span
-                              className="rounded-full flex items-center justify-center font-extrabold text-white flex-shrink-0"
+                              className="rounded-full flex items-center justify-center font-extrabold flex-shrink-0"
                               style={{
                                 backgroundColor: acc,
+                                color: isLightHex(acc) ? '#0F172A' : '#FFFFFF',
                                 width: ptFixed(isHeroStep ? 46 : 32),
                                 height: ptFixed(isHeroStep ? 46 : 32),
                                 fontSize: ptFixed(isHeroStep ? 16 : 12.5),
@@ -3085,8 +4078,8 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                             <div
                               className="font-bold leading-snug flex-1 min-w-0"
                               style={{
-                                color: textColorOverride || theme.text_primary,
-                                fontSize: pt(sizes.titlePt),
+                                color: blkText(bKey, theme.text_primary),
+                                fontSize: ptBlk(sizes.titlePt, bKey),
                               }}
                             >
                               <InlineEditableText
@@ -3113,8 +4106,8 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                 key={di}
                                 className="group/det flex items-start leading-snug"
                                 style={{
-                                  color: textColorOverride || theme.text_secondary,
-                                  fontSize: pt(sizes.detailPt),
+                                  color: blkText(bKey, theme.text_secondary),
+                                  fontSize: ptBlk(sizes.detailPt, bKey),
                                   gap: ptFixed(8),
                                 }}
                               >
@@ -3168,9 +4161,9 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                               className="rounded-xl border font-bold leading-snug"
                               style={{
                                 backgroundColor: theme.is_dark ? theme.content_bg : theme.badge_bg,
-                                borderColor: theme.is_dark ? theme.accent : theme.card_border,
+                                borderColor: theme.is_dark ? theme.accent : cardBorder,
                                 color: theme.is_dark ? theme.accent : theme.primary,
-                                fontSize: pt(hlPt),
+                                fontSize: ptBlk(hlPt, bKey),
                                 padding: `${ptFixed(isHeroStep ? 10 : 5)} ${ptFixed(isHeroStep ? 16 : 10)}`,
                               }}
                             >
@@ -3188,7 +4181,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                               />
                             </div>
                           )}
-                        </div>
+                        </EditableSlideBlock>
                       );
                     })}
                   </div>
@@ -3219,41 +4212,42 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                     }}
                   >
                     {pair.map((item, idx) => {
+                      const bKey = `cmp_${idx}`;
+                      if (isHidden(bKey)) return <div key={idx} />;
                       const globalItemIdx = slide.chunkOffset + idx;
                       const a = animClass(idx + 1);
-                      const hColor = idx === 0 ? theme.primary : theme.secondary;
+                      const hColor = blkAccent(bKey, idx === 0 ? theme.primary : theme.secondary);
+                      const cardBg = blkBg(bKey, theme.card_bg);
+                      const cardBorder = blkBorder(bKey, theme.card_border);
+                      const surf = getCardStyle(cardBg, cardBorder, Boolean(blkOffset(bKey)?.bg_color));
                       return (
-                        <div
+                        <EditableSlideBlock
                           key={idx}
-                          className={`relative group/cmp rounded-2xl border overflow-hidden ${a.className}`}
+                          editable={editable}
+                          deleteTitle="Xóa cột so sánh này"
+                          onDelete={() => deleteSubItem(slide.chIdx, slide.secIdx, globalItemIdx)}
+                          {...blockDragProps(bKey, `So sánh ${idx + 1} • ${item.title}`, true)}
+                          className={`group/cmp ${surf.radiusClass} ${editable ? '' : 'overflow-hidden'} ${a.className}`}
                           style={{
                             ...a.style,
+                            ...surf.surfaceStyle,
                             gridRow: rowHasHl ? '1 / span 3' : '1 / span 2',
                             display: 'grid',
                             gridTemplateRows: 'subgrid',
-                            backgroundColor: theme.card_bg,
-                            borderColor: theme.card_border,
                           }}
                         >
-                          {editable && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                deleteSubItem(slide.chIdx, slide.secIdx, globalItemIdx);
-                              }}
-                              title="Xóa cột so sánh này"
-                              className="opacity-0 group-hover/cmp:opacity-100 absolute top-2 right-2 z-20 w-5 h-5 rounded-full bg-red-500 hover:bg-red-600 text-white shadow flex items-center justify-center transition-opacity"
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
-                          )}
                           <div
-                            className="text-white font-bold leading-snug flex items-center"
+                            className={`font-bold leading-snug flex items-center ${
+                              isMinimal ? 'border-b-2' : isSwiss ? 'rounded-t-[6px]' : 'rounded-t-2xl'
+                            }`}
                             style={{
-                              backgroundColor: hColor,
-                              fontSize: pt(sizes.titlePt),
-                              padding: `${ptFixed(isSingleCmp ? 18 : 14)} ${ptFixed(isSingleCmp ? 30 : 22)}`,
+                              backgroundColor: isMinimal ? 'transparent' : hColor,
+                              borderColor: isMinimal ? hColor : undefined,
+                              color: isMinimal ? hColor : isLightHex(hColor) ? '#0F172A' : '#FFFFFF',
+                              fontSize: ptBlk(sizes.titlePt, bKey),
+                              padding: isMinimal
+                                ? `${ptFixed(10)} ${ptFixed(4)} ${ptFixed(12)}`
+                                : `${ptFixed(isSingleCmp ? 18 : 14)} ${ptFixed(isSingleCmp ? 30 : 22)}`,
                               gap: ptFixed(10),
                             }}
                           >
@@ -3284,14 +4278,14 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                             {(item.details.length ? item.details : [item.title]).map((d, di) => (
                               <div
                                 key={di}
-                                className="flex items-start leading-relaxed"
+                                className="group/det flex items-start leading-relaxed"
                                 style={{
-                                  color: textColorOverride || theme.text_primary,
-                                  fontSize: pt(sizes.detailPt),
+                                  color: blkText(bKey, theme.text_primary),
+                                  fontSize: ptBlk(sizes.detailPt, bKey),
                                   gap: ptFixed(12),
                                 }}
                               >
-                                <span style={{ color: hColor, fontSize: pt(sizes.detailPt - 2) }}>•</span>
+                                <span style={{ color: hColor, fontSize: ptBlk(sizes.detailPt - 2, bKey) }}>•</span>
                                 <InlineEditableText
                                   editable={editable}
                                   multiline
@@ -3305,8 +4299,36 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                     })
                                   }
                                 />
+                                {editable && item.details.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      deleteSubItemDetail(slide.chIdx, slide.secIdx, globalItemIdx, di);
+                                    }}
+                                    title="Xóa dòng này"
+                                    className="opacity-0 group-hover/det:opacity-100 text-red-400 hover:text-red-600 p-0.5 flex-shrink-0 transition-opacity"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
                               </div>
                             ))}
+                            {editable && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  mutateSubItem(slide.chIdx, slide.secIdx, globalItemIdx, (it) => ({
+                                    ...it,
+                                    details: [...it.details, 'Ý mới...'],
+                                  }));
+                                }}
+                                className="opacity-0 group-hover/cmp:opacity-100 self-start text-[11px] font-bold text-blue-600 hover:underline transition-opacity"
+                              >
+                                + Thêm dòng
+                              </button>
+                            )}
                           </div>
                           {rowHasHl && (
                             <div
@@ -3324,9 +4346,9 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                     backgroundColor: theme.is_dark
                                       ? theme.content_bg
                                       : theme.badge_bg,
-                                    borderColor: theme.is_dark ? theme.accent : theme.card_border,
+                                    borderColor: theme.is_dark ? theme.accent : cardBorder,
                                     color: theme.is_dark ? theme.accent : theme.primary,
-                                    fontSize: pt(cmpHlPt),
+                                    fontSize: ptBlk(cmpHlPt, bKey),
                                     padding: `${ptFixed(isSingleCmp ? 12 : 9)} ${ptFixed(isSingleCmp ? 18 : 13)}`,
                                   }}
                                 >
@@ -3350,7 +4372,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                               )}
                             </div>
                           )}
-                        </div>
+                        </EditableSlideBlock>
                       );
                     })}
                   </div>
@@ -3392,54 +4414,59 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                       }}
                     >
                       {nonEmpty.map((col, cIdx) => {
+                        const bKey = `col_${cIdx}`;
+                        if (isHidden(bKey)) return <div key={cIdx} />;
                         const { it: item, gIdx } = col[0];
                         const a = animClass(cIdx + 1);
-                        const colAccent = cIdx === 0 ? theme.primary : theme.secondary;
+                        const colAccent = blkAccent(bKey, cIdx === 0 ? theme.primary : theme.secondary);
+                        const cardBg = blkBg(bKey, theme.card_bg);
+                        const cardBorder = blkBorder(bKey, theme.card_border);
+                        const surf = getCardStyle(cardBg, cardBorder, Boolean(blkOffset(bKey)?.bg_color));
 
                         return (
-                          <div
+                          <EditableSlideBlock
                             key={cIdx}
-                            className={`relative rounded-2xl border overflow-hidden group/col ${a.className}`}
+                            editable={editable}
+                            deleteTitle="Xóa cột này"
+                            onDelete={() => deleteSubItem(slide.chIdx, slide.secIdx, gIdx)}
+                            {...blockDragProps(bKey, `Cột ${cIdx + 1} • ${item.title}`, true)}
+                            className={`${surf.radiusClass} group/col ${editable ? '' : 'overflow-hidden'} ${a.className}`}
                             style={{
                               ...a.style,
+                              ...surf.surfaceStyle,
                               gridRow: rowHasHl ? '1 / span 3' : '1 / span 2',
                               display: 'grid',
                               gridTemplateRows: 'subgrid',
-                              backgroundColor: theme.card_bg,
-                              borderColor: theme.card_border,
-                              padding: `${ptFixed(isHeroSingleCol ? 26 : 20)} ${ptFixed(isHeroSingleCol ? 34 : 26)} ${ptFixed(isHeroSingleCol ? 26 : 20)} ${ptFixed(isHeroSingleCol ? 38 : 30)}`,
+                              padding: isMinimal
+                                ? `${ptFixed(18)} ${ptFixed(8)} ${ptFixed(12)} ${ptFixed(16)}`
+                                : `${ptFixed(isHeroSingleCol ? 26 : 20)} ${ptFixed(isHeroSingleCol ? 34 : 26)} ${ptFixed(isHeroSingleCol ? 26 : 20)} ${ptFixed(isHeroSingleCol ? 38 : 30)}`,
                             }}
                           >
                             <div
-                              className="pointer-events-none absolute left-0 top-0 bottom-0"
-                              style={{ width: ptFixed(5), backgroundColor: colAccent }}
+                              className={`pointer-events-none absolute left-0 ${isBento ? 'rounded-full' : ''}`}
+                              style={{
+                                top: isBento ? ptFixed(18) : 0,
+                                bottom: isBento ? ptFixed(18) : 0,
+                                left: isBento ? ptFixed(8) : 0,
+                                width: ptFixed(isMinimal ? 3 : 5),
+                                backgroundColor: colAccent,
+                              }}
                             />
-                            {editable && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  deleteSubItem(slide.chIdx, slide.secIdx, gIdx);
-                                }}
-                                title="Xóa cột này"
-                                className="opacity-0 group-hover/col:opacity-100 absolute top-2 right-2 z-20 w-5 h-5 rounded-full bg-red-500 hover:bg-red-600 text-white shadow flex items-center justify-center transition-opacity"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
-                            )}
+                            {renderWatermark(normalizeBadgeLabel(item, cIdx), colAccent, 40)}
                             <div
                               className="flex items-center border-b"
                               style={{
                                 gap: ptFixed(isHeroSingleCol ? 14 : 12),
                                 paddingBottom: ptFixed(isHeroSingleCol ? 16 : 12),
                                 marginBottom: ptFixed(isHeroSingleCol ? 20 : 14),
-                                borderColor: theme.card_border,
+                                borderColor: cardBorder,
                               }}
                             >
                               <span
-                                className="rounded-full font-extrabold text-white flex-shrink-0 text-center"
+                                className="rounded-full font-extrabold flex-shrink-0 text-center"
                                 style={{
                                   backgroundColor: colAccent,
+                                  color: isLightHex(colAccent) ? '#0F172A' : '#FFFFFF',
                                   fontSize: ptFixed(isHeroSingleCol ? 15.5 : 13.5),
                                   minWidth: ptFixed(isHeroSingleCol ? 50 : 44),
                                   padding: `${ptFixed(isHeroSingleCol ? 5 : 4)} ${ptFixed(isHeroSingleCol ? 12 : 9)}`,
@@ -3450,8 +4477,8 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                               <h3
                                 className="font-bold leading-snug flex-1"
                                 style={{
-                                  color: textColorOverride || theme.text_primary,
-                                  fontSize: pt(sizes.titlePt),
+                                  color: blkText(bKey, theme.text_primary),
+                                  fontSize: ptBlk(sizes.titlePt, bKey),
                                 }}
                               >
                                 <InlineEditableText
@@ -3479,12 +4506,12 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                   key={di}
                                   className="group/det flex items-start leading-snug"
                                   style={{
-                                    color: textColorOverride || theme.text_secondary,
-                                    fontSize: pt(sizes.detailPt),
+                                    color: blkText(bKey, theme.text_secondary),
+                                    fontSize: ptBlk(sizes.detailPt, bKey),
                                     gap: ptFixed(10),
                                   }}
                                 >
-                                  <span style={{ color: theme.secondary, fontWeight: 700 }}>•</span>
+                                  <span style={{ color: blkAccent(bKey, theme.secondary), fontWeight: 700 }}>•</span>
                                   <InlineEditableText
                                     editable={editable}
                                     multiline
@@ -3539,9 +4566,9 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                       backgroundColor: theme.is_dark
                                         ? theme.content_bg
                                         : theme.badge_bg,
-                                      borderColor: theme.is_dark ? theme.accent : theme.card_border,
+                                      borderColor: theme.is_dark ? theme.accent : cardBorder,
                                       color: theme.is_dark ? theme.accent : theme.primary,
-                                      fontSize: pt(colHlPt),
+                                      fontSize: ptBlk(colHlPt, bKey),
                                       padding: `${ptFixed(isHeroSingleCol ? 12 : 9)} ${ptFixed(isHeroSingleCol ? 18 : 13)}`,
                                     }}
                                   >
@@ -3565,7 +4592,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                 )}
                               </div>
                             )}
-                          </div>
+                          </EditableSlideBlock>
                         );
                       })}
                     </div>
@@ -3578,23 +4605,39 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                     style={{ gap: ptFixed(22) }}
                   >
                     {nonEmpty.map((col, cIdx) => {
+                      const bKey = `col_${cIdx}`;
+                      if (isHidden(bKey)) return <div key={cIdx} />;
                       const a = animClass(cIdx + 1);
-                      const colAccent = cIdx === 0 ? theme.primary : theme.secondary;
+                      const colAccent = blkAccent(bKey, cIdx === 0 ? theme.primary : theme.secondary);
+                      const cardBg = blkBg(bKey, theme.card_bg);
+                      const cardBorder = blkBorder(bKey, theme.card_border);
+                      const surf = getCardStyle(cardBg, cardBorder, Boolean(blkOffset(bKey)?.bg_color));
 
                       return (
-                        <div
+                        <EditableSlideBlock
                           key={cIdx}
-                          className={`relative rounded-2xl border flex flex-col overflow-hidden ${a.className}`}
+                          editable={editable}
+                          deleteTitle="Ẩn cột này"
+                          onDelete={() => hideSlideBlock(slide.id, bKey)}
+                          {...blockDragProps(bKey, `Cột ${cIdx + 1}`, true)}
+                          className={`${surf.radiusClass} flex flex-col group/col ${editable ? '' : 'overflow-hidden'} ${a.className}`}
                           style={{
                             ...a.style,
-                            backgroundColor: theme.card_bg,
-                            borderColor: theme.card_border,
-                            padding: `${ptFixed(20)} ${ptFixed(26)} ${ptFixed(20)} ${ptFixed(30)}`,
+                            ...surf.surfaceStyle,
+                            padding: isMinimal
+                              ? `${ptFixed(14)} ${ptFixed(8)} ${ptFixed(12)} ${ptFixed(16)}`
+                              : `${ptFixed(20)} ${ptFixed(26)} ${ptFixed(20)} ${ptFixed(30)}`,
                           }}
                         >
                           <div
-                            className="pointer-events-none absolute left-0 top-0 bottom-0"
-                            style={{ width: ptFixed(5), backgroundColor: colAccent }}
+                            className={`pointer-events-none absolute ${isBento ? 'rounded-full' : ''}`}
+                            style={{
+                              top: isBento ? ptFixed(18) : 0,
+                              bottom: isBento ? ptFixed(18) : 0,
+                              left: isBento ? ptFixed(8) : 0,
+                              width: ptFixed(isMinimal ? 3 : 5),
+                              backgroundColor: colAccent,
+                            }}
                           />
                           <div
                             className="flex flex-col flex-1 overflow-hidden"
@@ -3608,14 +4651,14 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                 <div
                                   className="font-bold leading-snug"
                                   style={{
-                                    color: textColorOverride || theme.text_primary,
-                                    fontSize: pt(sizes.titlePt),
+                                    color: blkText(bKey, theme.text_primary),
+                                    fontSize: ptBlk(sizes.titlePt, bKey),
                                   }}
                                 >
                                   {item.label && (
                                     <span
                                       style={{
-                                        color: theme.is_dark ? theme.accent : theme.primary,
+                                        color: colAccent,
                                         marginRight: ptFixed(8),
                                       }}
                                     >
@@ -3636,15 +4679,15 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                 {item.details.map((d, di) => (
                                   <div
                                     key={di}
-                                    className="flex items-start leading-snug"
+                                    className="group/det flex items-start leading-snug"
                                     style={{
-                                      color: textColorOverride || theme.text_secondary,
-                                      fontSize: pt(sizes.detailPt),
+                                      color: blkText(bKey, theme.text_secondary),
+                                      fontSize: ptBlk(sizes.detailPt, bKey),
                                       gap: ptFixed(9),
                                       paddingLeft: ptFixed(4),
                                     }}
                                   >
-                                    <span style={{ color: theme.secondary, fontWeight: 700 }}>•</span>
+                                    <span style={{ color: blkAccent(bKey, theme.secondary), fontWeight: 700 }}>•</span>
                                     <InlineEditableText
                                       editable={editable}
                                       multiline
@@ -3658,6 +4701,19 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                         })
                                       }
                                     />
+                                    {editable && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          deleteSubItemDetail(slide.chIdx, slide.secIdx, gIdx, di);
+                                        }}
+                                        title="Xóa dòng này"
+                                        className="opacity-0 group-hover/det:opacity-100 text-red-400 hover:text-red-600 p-0.5 flex-shrink-0 transition-opacity"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    )}
                                   </div>
                                 ))}
                                 {item.highlight && (
@@ -3665,7 +4721,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                     className="font-bold italic leading-snug"
                                     style={{
                                       color: theme.is_dark ? theme.accent : theme.secondary,
-                                      fontSize: pt(sizes.highlightPt),
+                                      fontSize: ptBlk(sizes.highlightPt, bKey),
                                       paddingLeft: ptFixed(4),
                                       marginTop: ptFixed(4),
                                     }}
@@ -3686,7 +4742,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                               </div>
                             ))}
                           </div>
-                        </div>
+                        </EditableSlideBlock>
                       );
                     })}
                   </div>
@@ -3711,23 +4767,41 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                   'Nội dung trọng tâm';
                 return (
                   <div className="flex flex-col h-full" style={{ gap: ptFixed(18) }}>
-                    <div
-                      className={`rounded-2xl border-2 flex items-center flex-shrink-0 ${animClass(1).className}`}
-                      style={{
-                        ...animClass(1).style,
-                        backgroundColor: theme.is_dark ? theme.card_bg : theme.primary,
-                        borderColor: theme.accent,
-                        color: theme.is_dark ? theme.accent : '#FFFFFF',
-                        padding: `${ptFixed(16)} ${ptFixed(24)}`,
-                      }}
-                    >
-                      <p
-                        className="font-bold leading-snug"
-                        style={{ fontSize: pt(spotlight.length < 90 ? 18.5 : 16) }}
+                    {!isHidden('hl_banner') && (
+                      <EditableSlideBlock
+                        editable={editable}
+                        deleteTitle="Ẩn khung Trọng tâm"
+                        onDelete={() => hideSlideBlock(slide.id, 'hl_banner')}
+                        {...blockDragProps('hl_banner', 'Khung Trọng tâm', true)}
+                        className={`rounded-2xl border-2 flex items-center flex-shrink-0 ${animClass(1).className}`}
+                        style={{
+                          ...animClass(1).style,
+                          backgroundColor: blkBg(
+                            'hl_banner',
+                            theme.is_dark ? theme.card_bg : theme.primary
+                          ),
+                          borderColor: blkBorder(
+                            'hl_banner',
+                            blkAccent('hl_banner', theme.accent)
+                          ),
+                          color:
+                            blkOffset('hl_banner')?.text_color ||
+                            (theme.is_dark
+                              ? theme.accent
+                              : isLightHex(blkBg('hl_banner', theme.primary))
+                              ? '#0F172A'
+                              : '#FFFFFF'),
+                          padding: `${ptFixed(16)} ${ptFixed(24)}`,
+                        }}
                       >
-                        ★ TRỌNG TÂM: {spotlight}
-                      </p>
-                    </div>
+                        <p
+                          className="font-bold leading-snug"
+                          style={{ fontSize: ptBlk(spotlight.length < 90 ? 18.5 : 16, 'hl_banner') }}
+                        >
+                          ★ TRỌNG TÂM: {spotlight}
+                        </p>
+                      </EditableSlideBlock>
+                    )}
                     <div
                       className="grid flex-1 min-h-0"
                       style={{
@@ -3738,51 +4812,46 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                       }}
                     >
                       {pair.map((item, idx) => {
+                        const bKey = `hl_card_${idx}`;
+                        if (isHidden(bKey)) return <div key={idx} />;
                         const gIdx = slide.chunkOffset + idx;
                         const a = animClass(idx + 2);
+                        const cardBg = blkBg(bKey, theme.card_bg);
+                        const cardBorder = blkBorder(bKey, theme.card_border);
+                        const acc = blkAccent(bKey, theme.is_dark ? theme.accent : theme.primary);
+                        const surf = getCardStyle(cardBg, cardBorder, Boolean(blkOffset(bKey)?.bg_color));
                         return (
-                          <div
+                          <EditableSlideBlock
                             key={idx}
-                            className={`relative group/hlcard rounded-2xl border overflow-hidden ${a.className}`}
+                            editable={editable}
+                            deleteTitle="Xóa thẻ này"
+                            onDelete={() => deleteSubItem(slide.chIdx, slide.secIdx, gIdx)}
+                            {...blockDragProps(bKey, `Thẻ trọng tâm ${idx + 1}`, true)}
+                            className={`group/hlcard ${surf.radiusClass} ${editable ? '' : 'overflow-hidden'} ${a.className}`}
                             style={{
                               ...a.style,
+                              ...surf.surfaceStyle,
                               gridRow: '1 / span 2',
                               display: 'grid',
                               gridTemplateRows: 'subgrid',
-                              backgroundColor: theme.card_bg,
-                              borderColor: theme.card_border,
-                              padding: `${ptFixed(18)} ${ptFixed(24)}`,
+                              padding: isMinimal
+                                ? `${ptFixed(16)} ${ptFixed(8)} ${ptFixed(10)} ${ptFixed(2)}`
+                                : `${ptFixed(22)} ${ptFixed(24)} ${ptFixed(18)}`,
                             }}
                           >
-                            {editable && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  deleteSubItem(slide.chIdx, slide.secIdx, gIdx);
-                                }}
-                                title="Xóa thẻ này"
-                                className="opacity-0 group-hover/hlcard:opacity-100 absolute top-2 right-2 z-20 w-5 h-5 rounded-full bg-red-500 hover:bg-red-600 text-white shadow flex items-center justify-center transition-opacity"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
-                            )}
+                            {renderTopAccent(acc)}
+                            {renderWatermark(normalizeBadgeLabel(item, idx), acc, 34)}
                             <div
                               className="font-bold leading-snug border-b flex items-center"
                               style={{
-                                color: textColorOverride || theme.text_primary,
-                                fontSize: pt(sizes.titlePt),
+                                color: blkText(bKey, theme.text_primary),
+                                fontSize: ptBlk(sizes.titlePt, bKey),
                                 paddingBottom: ptFixed(10),
                                 marginBottom: ptFixed(10),
-                                borderColor: theme.card_border,
+                                borderColor: cardBorder,
                               }}
                             >
-                              <span
-                                style={{
-                                  color: theme.is_dark ? theme.accent : theme.primary,
-                                  marginRight: ptFixed(8),
-                                }}
-                              >
+                              <span style={{ color: acc, marginRight: ptFixed(8) }}>
                                 {normalizeBadgeLabel(item, idx)}.
                               </span>
                               <InlineEditableText
@@ -3803,14 +4872,14 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                               {item.details.map((d, di) => (
                                 <div
                                   key={di}
-                                  className="flex items-start leading-snug"
+                                  className="group/det flex items-start leading-snug"
                                   style={{
-                                    color: textColorOverride || theme.text_secondary,
-                                    fontSize: pt(sizes.detailPt),
+                                    color: blkText(bKey, theme.text_secondary),
+                                    fontSize: ptBlk(sizes.detailPt, bKey),
                                     gap: ptFixed(9),
                                   }}
                                 >
-                                  <span style={{ color: theme.secondary, fontWeight: 700 }}>•</span>
+                                  <span style={{ color: blkAccent(bKey, theme.secondary), fontWeight: 700 }}>•</span>
                                   <InlineEditableText
                                     editable={editable}
                                     multiline
@@ -3824,10 +4893,38 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                       })
                                     }
                                   />
+                                  {editable && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        deleteSubItemDetail(slide.chIdx, slide.secIdx, gIdx, di);
+                                      }}
+                                      title="Xóa dòng này"
+                                      className="opacity-0 group-hover/det:opacity-100 text-red-400 hover:text-red-600 p-0.5 flex-shrink-0 transition-opacity"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  )}
                                 </div>
                               ))}
+                              {editable && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    mutateSubItem(slide.chIdx, slide.secIdx, gIdx, (x) => ({
+                                      ...x,
+                                      details: [...x.details, 'Ý mới...'],
+                                    }));
+                                  }}
+                                  className="opacity-0 group-hover/hlcard:opacity-100 self-start text-[11px] font-bold text-blue-600 hover:underline transition-opacity"
+                                >
+                                  + Thêm dòng
+                                </button>
+                              )}
                             </div>
-                          </div>
+                          </EditableSlideBlock>
                         );
                       })}
                     </div>
@@ -3836,7 +4933,8 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
               })()}
 
               {/* BULLETS LAYOUT */}
-              {(slide.layout === 'bullets' || slide.layout === 'auto') && (() => {
+              {(slide.layout === 'bullets' || slide.layout === 'auto') && !isHidden('bullets_card') && (() => {
+                const bKey = 'bullets_card';
                 const few = slide.items.length <= 2;
                 const sizes = computeAdaptivePt(
                   slide.items,
@@ -3846,19 +4944,30 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                   380,
                   false
                 );
+                const surf = getCardStyle(
+                  blkBg(bKey, theme.card_bg),
+                  blkBorder(bKey, theme.card_border),
+                  Boolean(blkOffset(bKey)?.bg_color)
+                );
                 return (
-                  <div
-                    className={`rounded-2xl border h-full flex flex-col ${
+                  <EditableSlideBlock
+                    editable={editable}
+                    deleteTitle="Ẩn khung danh sách nội dung"
+                    onDelete={() => hideSlideBlock(slide.id, bKey)}
+                    {...blockDragProps(bKey, 'Khung Danh sách nội dung', true)}
+                    className={`${surf.radiusClass} h-full flex flex-col ${
                       few ? 'justify-center' : ''
-                    } overflow-hidden ${animClass(1).className}`}
+                    } ${editable ? '' : 'overflow-hidden'} ${animClass(1).className}`}
                     style={{
                       ...animClass(1).style,
-                      backgroundColor: theme.card_bg,
-                      borderColor: theme.card_border,
-                      padding: `${ptFixed(22)} ${ptFixed(30)}`,
+                      ...surf.surfaceStyle,
+                      padding: isMinimal
+                        ? `${ptFixed(16)} ${ptFixed(6)}`
+                        : `${ptFixed(24)} ${ptFixed(30)}`,
                       gap: ptFixed(16),
                     }}
                   >
+                    {renderTopAccent(blkAccent(bKey, theme.primary))}
                     {slide.items.map((item, idx) => {
                       const gIdx = slide.chunkOffset + idx;
                       return (
@@ -3883,14 +4992,14 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                           <div
                             className="font-bold leading-snug"
                             style={{
-                              color: textColorOverride || theme.text_primary,
-                              fontSize: pt(sizes.titlePt),
+                              color: blkText(bKey, theme.text_primary),
+                              fontSize: ptBlk(sizes.titlePt, bKey),
                             }}
                           >
                             {item.label && (
                               <span
                                 style={{
-                                  color: theme.is_dark ? theme.accent : theme.primary,
+                                  color: blkAccent(bKey, theme.is_dark ? theme.accent : theme.primary),
                                   marginRight: ptFixed(8),
                                 }}
                               >
@@ -3911,15 +5020,15 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                           {item.details.map((d, di) => (
                             <div
                               key={di}
-                              className="flex items-start leading-snug"
+                              className="group/det flex items-start leading-snug"
                               style={{
-                                color: textColorOverride || theme.text_secondary,
-                                fontSize: pt(sizes.detailPt),
+                                color: blkText(bKey, theme.text_secondary),
+                                fontSize: ptBlk(sizes.detailPt, bKey),
                                 gap: ptFixed(10),
                                 paddingLeft: ptFixed(14),
                               }}
                             >
-                              <span style={{ color: theme.secondary, fontWeight: 700 }}>•</span>
+                              <span style={{ color: blkAccent(bKey, theme.secondary), fontWeight: 700 }}>•</span>
                               <InlineEditableText
                                 editable={editable}
                                 multiline
@@ -3933,14 +5042,42 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                                   })
                                 }
                               />
+                              {editable && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    deleteSubItemDetail(slide.chIdx, slide.secIdx, gIdx, di);
+                                  }}
+                                  title="Xóa dòng này"
+                                  className="opacity-0 group-hover/det:opacity-100 text-red-400 hover:text-red-600 p-0.5 flex-shrink-0 transition-opacity"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              )}
                             </div>
                           ))}
+                          {editable && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                mutateSubItem(slide.chIdx, slide.secIdx, gIdx, (x) => ({
+                                  ...x,
+                                  details: [...x.details, 'Ý mới...'],
+                                }));
+                              }}
+                              className="opacity-0 group-hover/bitem:opacity-100 self-start text-[11px] font-bold text-blue-600 hover:underline transition-opacity pl-3"
+                            >
+                              + Thêm dòng
+                            </button>
+                          )}
                           {item.highlight && (
                             <div
                               className="font-bold italic"
                               style={{
                                 color: theme.is_dark ? theme.accent : theme.secondary,
-                                fontSize: pt(sizes.highlightPt),
+                                fontSize: ptBlk(sizes.highlightPt, bKey),
                                 paddingLeft: ptFixed(14),
                               }}
                             >
@@ -3960,7 +5097,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                         </div>
                       );
                     })}
-                  </div>
+                  </EditableSlideBlock>
                 );
               })()}
             </div>
@@ -3978,12 +5115,15 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                 editable={editable}
                 deleteTitle="Xóa lời cảm ơn"
                 onDelete={() => hideSlideBlock(slide.id, 'closing_title')}
-                {...blockDragProps('closing_title')}
+                {...blockDragProps('closing_title', 'Lời cảm ơn')}
               >
                 <h2
                   {...animClass(0)}
                   className="font-extrabold tracking-wide"
-                  style={{ color: textColorOverride || coverTextColor, fontSize: pt(44) }}
+                  style={{
+                    color: blkOffset('closing_title')?.text_color || titleColorOverride || coverTextColor,
+                    fontSize: ptBlk(44, 'closing_title'),
+                  }}
                 >
                   <InlineEditableText
                     editable={editable}
@@ -3999,7 +5139,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                 inline
                 deleteTitle="Xóa thanh gạch ngang"
                 onDelete={() => hideSlideBlock(slide.id, 'closing_divider')}
-                {...blockDragProps('closing_divider')}
+                {...blockDragProps('closing_divider', 'Thanh gạch ngang')}
                 style={{ padding: `${ptFixed(4)} 0` }}
               >
                 <div
@@ -4014,7 +5154,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                 editable={editable}
                 deleteTitle="Xóa tên bài giảng"
                 onDelete={() => hideSlideBlock(slide.id, 'closing_subtitle')}
-                {...blockDragProps('closing_subtitle')}
+                {...blockDragProps('closing_subtitle', 'Tên bài thuyết trình')}
               >
                 <div
                   {...animClass(1)}
@@ -4034,7 +5174,7 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
                 editable={editable}
                 deleteTitle="Xóa dòng thông tin cuối"
                 onDelete={() => hideSlideBlock(slide.id, 'closing_meta')}
-                {...blockDragProps('closing_meta')}
+                {...blockDragProps('closing_meta', 'Thông tin cuối / Q&A')}
               >
                 <div {...animClass(2)} style={{ color: coverMutedColor, fontSize: pt(15.5) }}>
                   <InlineEditableText
@@ -4055,11 +5195,35 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
           selectedId={editable ? selectedElId : null}
           editable={editable}
           fontFamily={sFont}
-          onSelect={setSelectedElId}
+          onSelect={(id) => {
+            if (id) setSelectedBlock(null);
+            setSelectedElId(id);
+          }}
           onChangeElement={updateOverlayElement}
           onDeleteElement={deleteOverlayElement}
           onDuplicateElement={duplicateOverlayElement}
+          onSnapGuidesChange={setSnapGuides}
         />
+
+        {/* SMART ALIGNMENT SNAP GUIDES OVERLAY */}
+        {editable && snapGuides && (
+          <div className="pointer-events-none absolute inset-0 z-50">
+            {snapGuides.vertical.map((xPct, i) => (
+              <div
+                key={`v-${i}`}
+                className="absolute top-0 bottom-0 border-l border-dashed border-fuchsia-500/90"
+                style={{ left: `${xPct}%` }}
+              />
+            ))}
+            {snapGuides.horizontal.map((yPct, i) => (
+              <div
+                key={`h-${i}`}
+                className="absolute left-0 right-0 border-t border-dashed border-fuchsia-500/90"
+                style={{ top: `${yPct}%` }}
+              />
+            ))}
+          </div>
+        )}
 
         {/* FOOTER & PROGRESS BAR */}
         {(slide.kind === 'content' || slide.kind === 'toc') && (
@@ -4208,6 +5372,22 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
             title="Chèn hộp chú thích"
           >
             <MessageSquare className="w-3.5 h-3.5 text-orange-500" />
+          </button>
+          <button
+            type="button"
+            onClick={() => addOverlayElement('line')}
+            className="p-1.5 rounded-lg border border-slate-200 hover:bg-blue-50 text-slate-700"
+            title="Chèn đường kẻ phân cách"
+          >
+            <Minus className="w-3.5 h-3.5 text-slate-600" />
+          </button>
+          <button
+            type="button"
+            onClick={() => addOverlayElement('badge')}
+            className="p-1.5 rounded-lg border border-slate-200 hover:bg-blue-50 text-slate-700"
+            title="Chèn huy hiệu / nhãn nổi bật"
+          >
+            <Tag className="w-3.5 h-3.5 text-violet-600" />
           </button>
         </div>
 
@@ -4572,11 +5752,23 @@ export const SlidePreview: React.FC<SlidePreviewProps> = ({
             globalStyle={plan.style}
             override={currentOverride}
             selectedElement={selectedElement}
+            selectedBlock={selectedBlock}
             onUpdateOverride={(patch) => updateSlideOverride(currentSlide.id, patch)}
-            onResetOverride={resetCurrentOverride}
+            onResetOverride={() => {
+              resetCurrentOverride();
+              setSelectedBlock(null);
+            }}
             onApplyBackgroundToAll={applyBackgroundToAll}
             onClearCustomBackground={clearCustomBackground}
             onApplyEffectsToAll={applyEffectsToAll}
+            onChangeDesignStyle={(ds) => updateGlobalStyle({ design_style: ds })}
+            onReplayAnimation={replayAnimations}
+            onUpdateBlockOffset={(blockKey, patch) =>
+              patchSlideBlockOffset(currentSlide.id, blockKey, patch)
+            }
+            onResetBlockOffset={(blockKey) => resetSingleBlockOffset(currentSlide.id, blockKey)}
+            onHideBlock={(blockKey) => hideSlideBlock(currentSlide.id, blockKey)}
+            onDeselectBlock={() => setSelectedBlock(null)}
             onUpdateSection={
               currentSlide.kind === 'content'
                 ? (updater) => mutateSection(currentSlide.chIdx, currentSlide.secIdx, updater)

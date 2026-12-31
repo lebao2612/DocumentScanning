@@ -16,9 +16,11 @@ from models.schemas import LessonPlan, OptimizeLayoutRequest, PresentationMode
 from services.ai_service import (
     get_sample_lesson_plan,
     get_sample_research_plan,
+    load_rulebook,
     optimize_lesson_plan_layout,
     parse_lesson_plan_inputs,
 )
+from services.conversion_rules import audit_lesson_plan, normalize_lesson_plan
 from services.doc_service import generate_ppt, generate_word
 from services.input_extractor import extract_documents
 from services.themes import THEMES, list_themes, render_slide_background
@@ -29,7 +31,7 @@ logger = logging.getLogger("lesson_plan_digitizer")
 app = FastAPI(
     title="Handwritten Lesson Plan AI Digitizer API",
     description="Convert handwritten lesson plan photos, PDFs, and Word docs into structured, animated PowerPoint (.pptx) and Word (.docx) presentations using Gemini AI.",
-    version="2.1.0",
+    version="2.2.0",
 )
 
 _allow_all_origins = "*" in settings.ALLOWED_ORIGINS
@@ -43,10 +45,11 @@ app.add_middleware(
 
 
 def to_ascii_filename(text: str) -> str:
-    """Converts Vietnamese Unicode text into clean 100% ASCII string for HTTP headers."""
+    """Converts Vietnamese Unicode text (including đ/Đ) into clean 100% ASCII string for HTTP headers."""
     if not text:
         return "so_hoa"
-    normalized = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    replaced = text.replace("đ", "d").replace("Đ", "D")
+    normalized = unicodedata.normalize("NFKD", replaced).encode("ascii", "ignore").decode("ascii")
     cleaned = re.sub(r"[^a-zA-Z0-9_\.-]", "_", normalized)
     cleaned = re.sub(r"_+", "_", cleaned)
     return cleaned.strip("_") or "so_hoa"
@@ -82,7 +85,7 @@ def _release_extracted_images(extracted) -> None:
 def health_check():
     return {
         "status": "healthy",
-        "version": "2.1.0",
+        "version": "2.2.0",
         "gemini_api_key_configured": bool(settings.GEMINI_API_KEY),
         "themes_count": len(THEMES),
         "limits": {
@@ -128,6 +131,33 @@ def get_sample_plan():
 def get_sample_research():
     """Returns a complete Research Presentation Deck sample with charts, tables, KPIs, timeline & data suggestions."""
     return get_sample_research_plan()
+
+
+@app.get("/api/rules")
+def get_conversion_rules(
+    kind: Literal["universal", "lesson_plan", "research_deck", "docx"] = Query(
+        "universal",
+        description="Rulebook kind: 'universal', 'lesson_plan', 'research_deck', or 'docx'",
+    )
+):
+    """Returns the active generalized Markdown conversion rulebook."""
+    return {
+        "kind": kind,
+        "content": load_rulebook(kind),
+    }
+
+
+@app.post("/api/validate-plan")
+def validate_and_normalize_plan(plan: LessonPlan):
+    """Audits a LessonPlan against universal DOCX/PPTX rules and returns diagnostics + normalized plan."""
+    audit_before = audit_lesson_plan(plan)
+    normalized = normalize_lesson_plan(plan)
+    audit_after = audit_lesson_plan(normalized)
+    return {
+        "audit_before": audit_before,
+        "audit_after": audit_after,
+        "normalized_plan": normalized.model_dump(),
+    }
 
 
 @app.post("/api/scan", response_model=LessonPlan)
